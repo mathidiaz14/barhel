@@ -6,6 +6,8 @@ export enum ProviderType {
   QWEN = 'qwen',
   MISTRAL = 'mistral',
   PERPLEXITY = 'perplexity',
+  OLLAMA = 'ollama',
+  API = 'api',
 }
 
 export interface ProviderSelectors {

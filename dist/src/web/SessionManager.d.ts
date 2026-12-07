@@ -23,6 +23,14 @@ export declare class SessionManager {
     private orchestrators;
     private queues;
     private abortControllers;
+    private pendingConfirmations;
+    private stripAnsi;
+    private attachWebConfirmHandler;
+    resolveConfirmation(sessionId: string, confirmId: string, approved: boolean): {
+        ok: boolean;
+        error?: string;
+    };
+    private cancelPendingConfirmations;
     getMaxConcurrent(): number;
     getActiveSessions(): ManagedSession[];
     hasSession(sessionId: string): boolean;
@@ -71,6 +79,12 @@ export declare class SessionManager {
     private handleRestore;
     private handleImportSessions;
     private handleClearSessions;
+    private handleMemory;
+    private handlePromptLibrary;
+    private handleBranch;
+    private handleGithub;
+    private handleMcp;
+    private handleContext;
     private getHelpText;
     private runTests;
     private runGraph;

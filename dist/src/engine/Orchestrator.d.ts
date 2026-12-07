@@ -14,6 +14,7 @@ export declare class Orchestrator {
     private isInitialized;
     private turnCount;
     private shutdownPromise;
+    private fileWatcher;
     private fallbackOrder;
     private fallbackUsed;
     private sendFailures;
@@ -25,6 +26,7 @@ export declare class Orchestrator {
     getSessionId(): string;
     getSessionTitle(): string;
     setSessionTitle(newTitle: string): void;
+    toggleWatch(): string;
     getLeaderId(): string;
     getActiveWorkers(): string[];
     getWorkdir(): string;
@@ -89,6 +91,10 @@ export declare class Orchestrator {
      */
     runTurn(userGoal: string): Promise<void>;
     private runTurnInternal;
+    /**
+     * Acota salidas muy largas conservando inicio y final para no desbordar el chat web ni romper el JSON
+     */
+    private truncateObservation;
     /**
      * Devuelve el próximo proveedor de respaldo disponible con sesión iniciada
      */

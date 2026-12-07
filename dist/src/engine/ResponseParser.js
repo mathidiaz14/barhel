@@ -2,6 +2,7 @@ export class ResponseParser {
     static VALID_ACTIONS = [
         'read_file',
         'write_file',
+        'edit_file',
         'run_command',
         'list_directory',
         'grep',
@@ -11,6 +12,8 @@ export class ResponseParser {
         'auto_test',
         'codegraph',
         'use_skill',
+        'save_memory',
+        'mcp_call',
         'delegate_task',
         'delegate_batch',
         'finish',
@@ -146,6 +149,12 @@ export class ResponseParser {
                 if (!action.path || typeof action.path !== 'string') {
                     return 'Para "read_file", el campo "action.path" es obligatorio.';
                 }
+                if (action.startLine !== undefined && (typeof action.startLine !== 'number' || action.startLine < 1)) {
+                    return 'Para "read_file", "action.startLine" debe ser un número >= 1.';
+                }
+                if (action.endLine !== undefined && (typeof action.endLine !== 'number' || action.endLine < 1)) {
+                    return 'Para "read_file", "action.endLine" debe ser un número >= 1.';
+                }
                 break;
             case 'write_file':
                 if (!action.path || typeof action.path !== 'string') {
@@ -153,6 +162,17 @@ export class ResponseParser {
                 }
                 if (action.content === undefined || typeof action.content !== 'string') {
                     return 'Para "write_file", el campo "action.content" es obligatorio.';
+                }
+                break;
+            case 'edit_file':
+                if (!action.path || typeof action.path !== 'string') {
+                    return 'Para "edit_file", el campo "action.path" es obligatorio.';
+                }
+                if (typeof action.oldText !== 'string' || action.oldText.length === 0) {
+                    return 'Para "edit_file", el campo "action.oldText" es obligatorio y no puede estar vacío.';
+                }
+                if (action.newText === undefined || typeof action.newText !== 'string') {
+                    return 'Para "edit_file", el campo "action.newText" es obligatorio (puede ser "" para eliminar).';
                 }
                 break;
             case 'run_command':
@@ -182,6 +202,19 @@ export class ResponseParser {
                 }
                 break;
             case 'check':
+                break;
+            case 'save_memory':
+                if (!action.fact || typeof action.fact !== 'string' || action.fact.trim().length === 0) {
+                    return 'Para "save_memory", el campo "action.fact" es obligatorio.';
+                }
+                break;
+            case 'mcp_call':
+                if (!action.server || typeof action.server !== 'string') {
+                    return 'Para "mcp_call", el campo "action.server" es obligatorio.';
+                }
+                if (!action.tool || typeof action.tool !== 'string') {
+                    return 'Para "mcp_call", el campo "action.tool" es obligatorio.';
+                }
                 break;
             case 'delegate_task':
                 if (!action.agent || typeof action.agent !== 'string') {

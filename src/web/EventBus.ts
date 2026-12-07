@@ -19,7 +19,9 @@ export type BusEventType =
   | 'turn_end'
   | 'session_meta'
   | 'clear'
-  | 'progress';
+  | 'progress'
+  | 'confirm_request'
+  | 'confirm_resolved';
 
 export interface BusEventPayload {
   thought?: string;
@@ -48,6 +50,11 @@ export interface BusEventPayload {
   thinking?: boolean;
   workdir?: string;
   snapshot?: SupervisionSnapshot;
+  confirmId?: string;
+  action?: string;
+  command?: string;
+  diff?: string;
+  approved?: boolean;
 }
 
 export interface BusMessage {

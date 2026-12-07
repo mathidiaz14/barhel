@@ -64,9 +64,32 @@ export declare abstract class BaseDriver {
      */
     close(): Promise<void>;
     /**
-     * Helper seguro para encontrar un elemento entre una lista de selectores alternativos con auto-healing
+     * Helper seguro para encontrar un elemento entre una lista de selectores alternativos.
+     * El auto-healing semántico solo se activa cuando se busca explícitamente el input de prompt.
      */
-    protected findFirstVisibleSelector(selectors: string[], timeoutMs?: number): Promise<string | null>;
+    protected findFirstVisibleSelector(selectors: string[], timeoutMs?: number, allowSemanticInputFallback?: boolean): Promise<string | null>;
+    /**
+     * Verifica si el campo de entrada quedó vacío (útil para confirmar si el prompt ya se envió)
+     */
+    protected isInputEmpty(inputSelector: string): Promise<boolean>;
+    /**
+     * Envía el prompt de forma controlada (1 sola acción efectiva) verificando si el input se vació
+     * para evitar envíos duplicados o clics en botones irrelevantes.
+     */
+    protected submitPrompt(inputSelector: string): Promise<void>;
+    /**
+     * Cuenta los bloques de respuesta actualmente presentes en el DOM
+     */
+    protected countResponseBlocks(selectors?: string[]): Promise<number>;
+    /**
+     * Extrae el texto limpio del último bloque de respuesta del asistente
+     */
+    protected extractLatestResponseText(selectors?: string[]): Promise<string>;
+    /**
+     * Espera a que aparezca una respuesta NUEVA (distinta al turno previo), emite deltas en streaming
+     * y termina en cuanto el contenido se estabiliza y deja de hacer streaming.
+     */
+    protected waitForNewResponse(previousCount: number, previousText: string, onChunk?: (chunk: string) => void, extractFn?: () => Promise<string>, countFn?: () => Promise<number>): Promise<string>;
     /**
      * Diagnóstico exhaustivo de salud, autenticación y selectores de UI del proveedor
      */

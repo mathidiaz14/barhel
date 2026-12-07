@@ -1,6 +1,6 @@
 import type { TodoItem } from '../types/actions.js';
 import type { SupervisionSnapshot } from '../engine/ProgressSupervisor.js';
-export type BusEventType = 'system' | 'stream' | 'thought' | 'action' | 'tool_result' | 'diff' | 'todos' | 'worker' | 'finish' | 'error' | 'interrupt' | 'model' | 'auth_status' | 'turn_start' | 'turn_end' | 'session_meta' | 'clear' | 'progress';
+export type BusEventType = 'system' | 'stream' | 'thought' | 'action' | 'tool_result' | 'diff' | 'todos' | 'worker' | 'finish' | 'error' | 'interrupt' | 'model' | 'auth_status' | 'turn_start' | 'turn_end' | 'session_meta' | 'clear' | 'progress' | 'confirm_request' | 'confirm_resolved';
 export interface BusEventPayload {
     thought?: string;
     durationMs?: number;
@@ -28,6 +28,11 @@ export interface BusEventPayload {
     thinking?: boolean;
     workdir?: string;
     snapshot?: SupervisionSnapshot;
+    confirmId?: string;
+    action?: string;
+    command?: string;
+    diff?: string;
+    approved?: boolean;
 }
 export interface BusMessage {
     sessionId: string;

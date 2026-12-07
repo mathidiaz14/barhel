@@ -1,7 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { logger } from '../utils/logger.js';
 import { gitStatus, gitDiff } from '../utils/git.js';
+
+export interface SnapshotMeta {
+  id: string;
+  sessionId: string;
+  timestamp: string;
+  prompt: string;
+  hasPatch: boolean;
+  filesChanged: string[];
+}
 
 export class SnapshotManager {
   private static getSnapshotsDir(workdir: string): string {
@@ -12,50 +22,133 @@ export class SnapshotManager {
     return dir;
   }
 
-  public static async takeSnapshot(workdir: string, sessionId: string): Promise<void> {
+  public static async takeSnapshot(workdir: string, sessionId: string, prompt = ''): Promise<SnapshotMeta | null> {
     try {
-      // Tomamos snapshot solo de lo modificado en el working tree actualmente
       const status = await gitStatus(workdir);
-      if (!status || status.includes('nothing to commit, working tree clean')) {
-        return; // No hay nada sin commit, el rollback se puede hacer via git
-      }
+      const isClean = !status || status.includes('nothing to commit, working tree clean');
+      const timestamp = new Date().toISOString();
+      const safeTs = timestamp.replace(/[:.]/g, '-');
+      const snapId = `${sessionId}-${safeTs}`;
+      const snapsDir = this.getSnapshotsDir(workdir);
+      const snapDir = path.join(snapsDir, snapId);
 
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const snapName = `${sessionId}-${timestamp}`;
-      const snapDir = path.join(this.getSnapshotsDir(workdir), snapName);
+      const diff = isClean ? '' : await gitDiff(workdir);
+      const filesChanged = diff
+        .split('\n')
+        .filter((l) => l.startsWith('+++ b/'))
+        .map((l) => l.slice(6).trim());
 
-      // En lugar de copiar todo, guardamos un parche del diff actual
-      const diff = await gitDiff(workdir);
-      if (diff.trim()) {
-        fs.mkdirSync(snapDir, { recursive: true });
+      fs.mkdirSync(snapDir, { recursive: true });
+      const hasPatch = diff.trim().length > 0;
+      if (hasPatch) {
         fs.writeFileSync(path.join(snapDir, 'changes.patch'), diff, 'utf-8');
       }
 
-      // Cleanup: mantener solo los últimos 5
-      const allSnaps = fs.readdirSync(this.getSnapshotsDir(workdir))
-        .map(name => ({ name, time: fs.statSync(path.join(this.getSnapshotsDir(workdir), name)).mtime.getTime() }))
+      const meta: SnapshotMeta = {
+        id: snapId,
+        sessionId,
+        timestamp,
+        prompt: prompt.slice(0, 140),
+        hasPatch,
+        filesChanged,
+      };
+      fs.writeFileSync(path.join(snapDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
+
+      // Mantener solo los últimos 15 snapshots
+      const allSnaps = fs
+        .readdirSync(snapsDir)
+        .map((name) => ({ name, time: fs.statSync(path.join(snapsDir, name)).mtime.getTime() }))
         .sort((a, b) => b.time - a.time);
 
-      if (allSnaps.length > 5) {
-        for (const snap of allSnaps.slice(5)) {
-          fs.rmSync(path.join(this.getSnapshotsDir(workdir), snap.name), { recursive: true, force: true });
+      if (allSnaps.length > 15) {
+        for (const snap of allSnaps.slice(15)) {
+          fs.rmSync(path.join(snapsDir, snap.name), { recursive: true, force: true });
         }
       }
+
+      return meta;
     } catch (err) {
       logger.warn(`No se pudo tomar snapshot automático: ${err}`);
+      return null;
+    }
+  }
+
+  public static listSnapshots(workdir: string, sessionId?: string): SnapshotMeta[] {
+    try {
+      const snapsDir = this.getSnapshotsDir(workdir);
+      const entries = fs.readdirSync(snapsDir);
+      const out: SnapshotMeta[] = [];
+
+      for (const name of entries) {
+        if (sessionId && !name.startsWith(`${sessionId}-`)) continue;
+        const dir = path.join(snapsDir, name);
+        if (!fs.statSync(dir).isDirectory()) continue;
+        const metaPath = path.join(dir, 'meta.json');
+        const patchPath = path.join(dir, 'changes.patch');
+        if (fs.existsSync(metaPath)) {
+          try {
+            out.push(JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as SnapshotMeta);
+            continue;
+          } catch {
+            // fallback sin meta.json
+          }
+        }
+        const stat = fs.statSync(dir);
+        out.push({
+          id: name,
+          sessionId: sessionId || name.split('-')[0],
+          timestamp: stat.mtime.toISOString(),
+          prompt: '',
+          hasPatch: fs.existsSync(patchPath),
+          filesChanged: [],
+        });
+      }
+
+      return out.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    } catch {
+      return [];
+    }
+  }
+
+  public static getSnapshotDiff(workdir: string, snapId: string): string | null {
+    const safeId = path.basename(snapId);
+    const patchPath = path.join(this.getSnapshotsDir(workdir), safeId, 'changes.patch');
+    if (!fs.existsSync(patchPath)) return '';
+    return fs.readFileSync(patchPath, 'utf-8');
+  }
+
+  public static restoreById(workdir: string, snapId: string): boolean {
+    try {
+      const safeId = path.basename(snapId);
+      const snapDir = path.join(this.getSnapshotsDir(workdir), safeId);
+      if (!fs.existsSync(snapDir)) return false;
+
+      logger.info(`Restaurando checkpoint ${safeId}...`);
+      execFileSync('git', ['checkout', '--', '.'], { cwd: workdir, stdio: 'ignore' });
+
+      const patchPath = path.join(snapDir, 'changes.patch');
+      if (fs.existsSync(patchPath)) {
+        execFileSync('git', ['apply', '--whitespace=nowarn', patchPath], {
+          cwd: workdir,
+          stdio: 'ignore',
+        });
+      }
+      logger.success(`Checkpoint ${safeId} restaurado correctamente.`);
+      return true;
+    } catch (err) {
+      logger.warn(`Fallo al restaurar checkpoint ${snapId}: ${err}`);
+      return false;
     }
   }
 
   public static restoreSnapshot(workdir: string, sessionId: string): boolean {
-    // Por simplicidad en esta fase, el rollback hace un 'git reset --hard' y 'git clean -fd'
-    // ya que Barhel hace commits automaticos al terminar tareas si autoCommit está activo.
-    // Esto revierte cualquier trabajo del turno actual que no haya sido commiteado.
+    const list = this.listSnapshots(workdir, sessionId);
+    if (list.length > 0) {
+      return this.restoreById(workdir, list[0].id);
+    }
     try {
-      logger.info('Iniciando rollback del directorio de trabajo...');
-      const { execSync } = require('child_process');
-      execSync('git reset --hard', { cwd: workdir, stdio: 'ignore' });
-      execSync('git clean -fd', { cwd: workdir, stdio: 'ignore' });
-      logger.success('Rollback completado. El proyecto volvió al último commit.');
+      execFileSync('git', ['checkout', '--', '.'], { cwd: workdir, stdio: 'ignore' });
+      logger.success('Rollback completado. Archivos modificados revertidos al último commit.');
       return true;
     } catch (err) {
       logger.warn(`Fallo al hacer rollback: ${err}`);

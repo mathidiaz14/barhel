@@ -10,6 +10,7 @@ export interface DelegateTask {
 export type ActionType =
   | 'read_file'
   | 'write_file'
+  | 'edit_file'
   | 'run_command'
   | 'list_directory'
   | 'grep'
@@ -19,6 +20,8 @@ export type ActionType =
   | 'auto_test'
   | 'codegraph'
   | 'use_skill'
+  | 'save_memory'
+  | 'mcp_call'
   | 'webhook'
   | 'delegate_task'
   | 'delegate_batch'
@@ -28,6 +31,10 @@ export interface ActionPayload {
   type: ActionType;
   path?: string;
   content?: string;
+  oldText?: string;
+  newText?: string;
+  startLine?: number;
+  endLine?: number;
   command?: string;
   pattern?: string;
   symbol?: string;
@@ -44,6 +51,10 @@ export interface ActionPayload {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  fact?: string;
+  server?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'failed';

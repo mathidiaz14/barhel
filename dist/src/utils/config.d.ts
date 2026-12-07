@@ -15,6 +15,15 @@ export interface BarhelConfig {
     telegramToken?: string;
     telegramChatId?: string;
     allowedChatIds?: number[];
+    ollama?: {
+        baseUrl?: string;
+        model?: string;
+    };
+    apiProvider?: {
+        baseUrl?: string;
+        model?: string;
+        apiKey?: string;
+    };
 }
 export declare class ConfigManager {
     private static ensureDir;

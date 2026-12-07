@@ -6,6 +6,7 @@ import { GeminiDriver, GEMINI_CONFIG } from './GeminiDriver.js';
 import { QwenDriver, QWEN_CONFIG } from './QwenDriver.js';
 import { MistralDriver, MISTRAL_CONFIG } from './MistralDriver.js';
 import { PerplexityDriver, PERPLEXITY_CONFIG } from './PerplexityDriver.js';
+import { OpenAICompatibleDriver, OLLAMA_CONFIG, API_CONFIG } from './OpenAICompatibleDriver.js';
 import { ProviderConfig, ProviderType } from '../types/providers.js';
 
 export interface ProviderMeta {
@@ -73,6 +74,22 @@ export const AVAILABLE_PROVIDERS: Record<string, ProviderMeta> = {
     description: 'Ideal para investigación web, búsqueda de docs y librerías actualizadas.',
     config: PERPLEXITY_CONFIG,
     createDriver: () => new PerplexityDriver(),
+  },
+  [ProviderType.OLLAMA]: {
+    id: ProviderType.OLLAMA,
+    name: 'Ollama (Local)',
+    url: 'http://localhost:11434/v1',
+    description: 'Modelos locales ultrarrápidos vía API OpenAI-compatible sin navegador.',
+    config: OLLAMA_CONFIG,
+    createDriver: () => new OpenAICompatibleDriver(OLLAMA_CONFIG),
+  },
+  [ProviderType.API]: {
+    id: ProviderType.API,
+    name: 'API OpenAI-Compatible',
+    url: 'https://openrouter.ai/api/v1',
+    description: 'Conecta OpenRouter, Groq, OpenAI o Gemini API para respuestas en 1-2s.',
+    config: API_CONFIG,
+    createDriver: () => new OpenAICompatibleDriver(API_CONFIG),
   },
 };
 

@@ -5,6 +5,5 @@ export declare class ChatGPTDriver extends BaseDriver {
     constructor(customConfig?: Partial<ProviderConfig>);
     isStreaming(): Promise<boolean>;
     sendMessage(prompt: string, onChunk?: (chunk: string) => void): Promise<string>;
-    private waitForCompletion;
     private extractLatestResponse;
 }

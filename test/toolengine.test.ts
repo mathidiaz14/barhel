@@ -210,3 +210,80 @@ test('overwrite con diff preview: contenido nuevo aplicado en modo autónomo', a
     fs.rmSync(wd, { recursive: true, force: true });
   }
 });
+
+test('edit_file reemplaza bloque exacto único y preserva el resto del archivo', async () => {
+  const wd = makeWorkdir();
+  try {
+    fs.writeFileSync(path.join(wd, 'code.ts'), 'const a = 1;\nconst b = 2;\nconst c = 3;\n');
+    const engine = new ToolEngine(wd, true);
+    const res = await engine.execute({
+      type: 'edit_file',
+      path: 'code.ts',
+      oldText: 'const b = 2;',
+      newText: 'const b = 42;',
+    });
+    assert.equal(res.success, true);
+    assert.equal(fs.readFileSync(path.join(wd, 'code.ts'), 'utf-8'), 'const a = 1;\nconst b = 42;\nconst c = 3;\n');
+  } finally {
+    fs.rmSync(wd, { recursive: true, force: true });
+  }
+});
+
+test('edit_file falla si oldText es ambiguo (múltiples coincidencias) o inexistente', async () => {
+  const wd = makeWorkdir();
+  try {
+    fs.writeFileSync(path.join(wd, 'dup.ts'), 'foo();\nbar();\nfoo();\n');
+    const engine = new ToolEngine(wd, true);
+    const dupRes = await engine.execute({
+      type: 'edit_file',
+      path: 'dup.ts',
+      oldText: 'foo();',
+      newText: 'baz();',
+    });
+    assert.equal(dupRes.success, false);
+    assert.match(dupRes.error ?? '', /múltiples/i);
+
+    const missingRes = await engine.execute({
+      type: 'edit_file',
+      path: 'dup.ts',
+      oldText: 'noExiste();',
+      newText: 'baz();',
+    });
+    assert.equal(missingRes.success, false);
+  } finally {
+    fs.rmSync(wd, { recursive: true, force: true });
+  }
+});
+
+test('read_file soporta startLine y endLine con numeración', async () => {
+  const wd = makeWorkdir();
+  try {
+    fs.writeFileSync(path.join(wd, 'lines.txt'), ['uno', 'dos', 'tres', 'cuatro', 'cinco'].join('\n'));
+    const engine = new ToolEngine(wd, true);
+    const res = await engine.execute({ type: 'read_file', path: 'lines.txt', startLine: 2, endLine: 4 });
+    assert.equal(res.success, true);
+    assert.match(res.output, /2: dos/);
+    assert.match(res.output, /4: cuatro/);
+    assert.ok(!res.output.includes('5: cinco'));
+  } finally {
+    fs.rmSync(wd, { recursive: true, force: true });
+  }
+});
+
+test('confirmHandler personalizado permite aprobar o rechazar sin stdin', async () => {
+  const wd = makeWorkdir();
+  try {
+    const engine = new ToolEngine(wd, false);
+    engine.setConfirmHandler(async () => false);
+    const rejected = await engine.execute({ type: 'write_file', path: 'blocked.txt', content: 'hola' });
+    assert.equal(rejected.success, false);
+    assert.ok(!fs.existsSync(path.join(wd, 'blocked.txt')));
+
+    engine.setConfirmHandler(async () => true);
+    const approved = await engine.execute({ type: 'write_file', path: 'allowed.txt', content: 'hola' });
+    assert.equal(approved.success, true);
+    assert.equal(fs.readFileSync(path.join(wd, 'allowed.txt'), 'utf-8'), 'hola');
+  } finally {
+    fs.rmSync(wd, { recursive: true, force: true });
+  }
+});

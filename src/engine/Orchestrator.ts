@@ -18,6 +18,8 @@ import { MemoryStore } from '../utils/MemoryStore.js';
 import { SnapshotManager } from './SnapshotManager.js';
 import { FileWatcher } from './FileWatcher.js';
 import { ContextManager } from '../utils/ContextManager.js';
+import { ProjectRules } from '../utils/ProjectRules.js';
+import { MentionResolver } from '../utils/MentionResolver.js';
 import { RateLimiter } from '../utils/RateLimiter.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -391,9 +393,12 @@ export class Orchestrator {
       return this.workerDrivers.get(key)!;
     }
 
-    const sessionStatus = listSessionsStatus();
-    if (!sessionStatus[key]?.exists || sessionStatus[key]?.fileCount === 0) {
-      throw new Error(`El worker "${key}" no tiene sesión iniciada. Inicia sesión con: barhel login ${key}`);
+    const isApiProvider = key === 'ollama' || key === 'api';
+    if (!isApiProvider) {
+      const sessionStatus = listSessionsStatus();
+      if (!sessionStatus[key]?.exists || sessionStatus[key]?.fileCount === 0) {
+        throw new Error(`El worker "${key}" no tiene sesión iniciada. Inicia sesión con: barhel login ${key}`);
+      }
     }
 
     const driver = DriverFactory.createDriver(key);
@@ -446,7 +451,7 @@ export class Orchestrator {
     this.isInterrupted = false;
 
     EventBus.emit(this.getSessionId(), 'turn_start', { message: userGoal, summary: userGoal });
-    await SnapshotManager.takeSnapshot(this.toolEngine.getWorkdir(), this.getSessionId());
+    await SnapshotManager.takeSnapshot(this.toolEngine.getWorkdir(), this.getSessionId(), userGoal);
 
     if (!this.isInitialized) {
       await this.initSession();
@@ -463,7 +468,14 @@ export class Orchestrator {
 
     this.turnCount++;
     const isFirstTurn = this.turnCount === 1;
-    let nextPrompt = isFirstTurn ? this.buildSystemPrompt(userGoal) : this.buildTurnPrompt(userGoal);
+    const { block: mentionBlock } = await MentionResolver.resolveMentions(
+      this.toolEngine.getWorkdir(),
+      userGoal,
+      this.toolEngine.getCodeGraph()
+    );
+    let nextPrompt = isFirstTurn
+      ? this.buildSystemPrompt(userGoal, mentionBlock)
+      : this.buildTurnPrompt(userGoal, mentionBlock);
 
     let iteration = 0;
     const maxIterations = this.options.maxIterations ?? 25;
@@ -600,6 +612,20 @@ export class Orchestrator {
         const fullPath = path.resolve(this.toolEngine.getWorkdir(), action.path);
         const oldContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : null;
         TUI.renderDiff(action.path, oldContent, action.content || '');
+      } else if (action.type === 'edit_file' && action.path && action.oldText) {
+        const fullPath = path.resolve(this.toolEngine.getWorkdir(), action.path);
+        const oldContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : null;
+        if (oldContent !== null) {
+          const usesCRLF = oldContent.includes('\r\n') && !action.oldText.includes('\r\n');
+          const normOld = usesCRLF ? action.oldText.replace(/\n/g, '\r\n') : action.oldText;
+          const normNew = usesCRLF ? (action.newText ?? '').replace(/\n/g, '\r\n') : (action.newText ?? '');
+          const previewNew = oldContent.includes(normOld)
+            ? oldContent.replace(normOld, normNew)
+            : oldContent;
+          TUI.renderDiff(action.path, oldContent, previewNew);
+        } else {
+          TUI.renderAction(action.type, { path: action.path });
+        }
       } else {
         TUI.renderAction(action.type, {
           path: action.path,
@@ -710,11 +736,13 @@ export class Orchestrator {
         break;
       }
 
-      // Preparar la observación para la siguiente iteración
+      // Preparar la observación para la siguiente iteración (truncada para no saturar el input web)
       if (toolResult.success) {
-        nextPrompt = `[OBSERVATION RESULT]:\n${toolResult.output}\n\nAnaliza la salida anterior, razona tu siguiente movimiento y responde en formato JSON.`;
+        const boundedOut = this.truncateObservation(toolResult.output);
+        nextPrompt = `[OBSERVATION RESULT]:\n${boundedOut}\n\nAnaliza la salida anterior, razona tu siguiente movimiento y responde en formato JSON.`;
       } else {
-        nextPrompt = `[OBSERVATION FAILED]:\n${toolResult.output || toolResult.error}\n\nAnaliza la causa del error, ajusta tu plan y responde en formato JSON.`;
+        const boundedErr = this.truncateObservation(toolResult.output || toolResult.error || 'Error desconocido');
+        nextPrompt = `[OBSERVATION FAILED]:\n${boundedErr}\n\nAnaliza la causa del error, ajusta tu plan y responde en formato JSON.`;
       }
       if (iteration - iteratorState.fallbackRetries >= maxIterations) {
         logger.warn(`Se alcanzó el límite de pasos ReAct (${maxIterations}).`);
@@ -755,16 +783,32 @@ export class Orchestrator {
   }
 
   /**
+   * Acota salidas muy largas conservando inicio y final para no desbordar el chat web ni romper el JSON
+   */
+  private truncateObservation(text: string, maxChars = 12000): string {
+    if (!text || text.length <= maxChars) return text;
+    const headLen = Math.floor(maxChars * 0.65);
+    const tailLen = maxChars - headLen;
+    const omitted = text.length - maxChars;
+    return `${text.slice(0, headLen)}\n\n... [${omitted} caracteres omitidos; usa grep o read_file con startLine/endLine para ver más] ...\n\n${text.slice(-tailLen)}`;
+  }
+
+  /**
    * Devuelve el próximo proveedor de respaldo disponible con sesión iniciada
    */
   private getNextFallback(): string | null {
     const sessionStatus = listSessionsStatus();
 
-    // 1. Prioridad: Proveedores en fallbackOrder explícito que tengan sesión
+    const isReady = (key: string) =>
+      key === 'ollama' ||
+      key === 'api' ||
+      (sessionStatus[key]?.exists && sessionStatus[key]?.fileCount > 0);
+
+    // 1. Prioridad: Proveedores en fallbackOrder explícito que tengan sesión o sean API
     for (const id of this.fallbackOrder) {
       const key = String(id).toLowerCase().trim();
       if (key !== this.leaderId && !this.fallbackUsed.has(key) && DriverFactory.getMeta(key)) {
-        if (sessionStatus[key]?.exists && sessionStatus[key]?.fileCount > 0) {
+        if (isReady(key)) {
           return key;
         }
       }
@@ -918,6 +962,7 @@ export class Orchestrator {
         await driver.close();
       }
       this.workerDrivers.clear();
+      this.toolEngine.getMcpManager().closeAll();
       this.isInitialized = false;
     } catch (err) {
       logger.warn(`Error durante el apagado: ${err}`);
@@ -959,7 +1004,7 @@ REGLA ESTRICTA DE EJECUCIÓN SECUENCIAL DE TAREAS:
   /**
    * Genera el System Prompt inicial
    */
-  private buildSystemPrompt(userGoal: string): string {
+  private buildSystemPrompt(userGoal: string, mentionBlock = ''): string {
     const sessionStatus = listSessionsStatus();
     const readyWorkers = this.activeWorkers.filter(
       (w) => sessionStatus[w]?.exists && sessionStatus[w]?.fileCount > 0
@@ -982,16 +1027,18 @@ REGLA ESTRICTA DE EJECUCIÓN SECUENCIAL DE TAREAS:
 
     const skillsPrompt = SkillManager.buildSkillsSystemPrompt();
     const todosPrompt = this.buildTodosContextPrompt();
+    const rulesPrompt = ProjectRules.getContextBlock(this.toolEngine.getWorkdir());
     const memoryPrompt = MemoryStore.getContextBlock(this.toolEngine.getWorkdir());
     const fixedContextPrompt = ContextManager.getContextString(this.toolEngine.getWorkdir());
+    const mcpPrompt = this.toolEngine.getMcpManager().getPromptCatalog();
 
     return `ERES BARHEL (${leaderName}), UN ASISTENTE DE CODIFICACIÓN CLI AUTÓNOMO Y AVANZADO (ESTILO OPENCODE / CLAUDE CODE).
 Tu objetivo es resolver la siguiente instrucción del usuario en su proyecto local:
 "${userGoal}"
 
 DIRECTORIO DE TRABAJO: ${this.toolEngine.getWorkdir()}
-${fixedContextPrompt}
-${planOnlyNote}${summaryNote}${memoryPrompt}${skillsPrompt}${todosPrompt}
+${fixedContextPrompt}${mentionBlock}
+${planOnlyNote}${rulesPrompt}${summaryNote}${memoryPrompt}${skillsPrompt}${mcpPrompt}${todosPrompt}
 PROTOCOLO DE ACCIÓN REACT OBLIGATORIO:
 Debes responder SIEMPRE Y EXCLUSIVAMENTE con un único bloque JSON válido:
 
@@ -1005,9 +1052,13 @@ Debes responder SIEMPRE Y EXCLUSIVAMENTE con un único bloque JSON válido:
     { "task": "Ejecutar pruebas y validar compilación", "status": "pending", "assignedTo": "leader" }
   ],
   "action": {
-    "type": "read_file" | "write_file" | "run_command" | "list_directory" | "grep" | "glob" | "check" | "eval_code" | "auto_test" | "codegraph" | "use_skill" | "delegate_task" | "delegate_batch" | "finish",
+    "type": "read_file" | "edit_file" | "write_file" | "run_command" | "list_directory" | "grep" | "glob" | "check" | "eval_code" | "auto_test" | "codegraph" | "use_skill" | "delegate_task" | "delegate_batch" | "finish",
     "path": "ruta/relativa/archivo",
-    "content": "contenido completo del archivo en UTF-8",
+    "startLine": 1,
+    "endLine": 120,
+    "oldText": "fragmento exacto actual a reemplazar (para edit_file)",
+    "newText": "nuevo fragmento de reemplazo (para edit_file)",
+    "content": "contenido completo del archivo en UTF-8 (solo para crear archivos nuevos con write_file)",
     "command": "comando terminal a ejecutar",
     "pattern": "patrón regex (grep) o glob (glob)",
     "code": "código ejecutable con assertions para probar en sandbox (eval_code)",
@@ -1040,15 +1091,17 @@ HERRAMIENTAS DISPONIBLES:
 3. "codegraph": Consulta instantáneamente el grafo de símbolos AST (clases, funciones, quién llama a quién). Usa "symbol" para inspeccionar un símbolo, "query" para buscar, o sin parámetros para ver la jerarquía completa sin gastar tokens abriendo archivos.
 4. "use_skill": Activa una metodología o habilidad especializada instalada (usa "skill": "nombre").
 5. "list_directory": Explora la estructura de archivos del proyecto.
-6. "read_file": Lee archivos de código fuente existentes.
-7. "write_file": Crea o sobrescribe archivos de código completos y funcionales (sin "// TODO").
-8. "run_command": Ejecuta comandos de terminal (pruebas, npm, git, compiladores).
-9. "grep": Busca coincidencias de un patrón regex en los archivos (usa "pattern"; "path" opcional).
-10. "glob": Lista archivos/entradas por patrón glob (usa "pattern"; "path" opcional).
-11. "check": Ejecuta el chequeo del proyecto (typecheck → lint → build, el primero disponible).
-12. "delegate_task": Delega UNA tarea secundaria a un worker (${workersListStr}).
-13. "delegate_batch": Delega VARIAS tareas a varios workers EN PARALELO con "tasks": [{ "agent": "...", "prompt": "..." }].
-14. "finish": Concluye cuando el objetivo del usuario esté 100% completado y verificado.
+6. "read_file": Lee archivos de código fuente existentes. Para archivos largos, usa "startLine" y "endLine" (1-indexed) para leer solo el bloque que necesitas.
+7. "edit_file": ⚡ PREFERIDO PARA MODIFICAR ARCHIVOS EXISTENTES: Reemplaza un bloque exacto único ("oldText" → "newText") sin reescribir todo el archivo. Mucho más rápido y seguro que write_file.
+8. "write_file": Crea archivos nuevos o sobrescribe archivos pequeños completos (sin "// TODO"). Para editar archivos existentes grandes usa SIEMPRE "edit_file".
+9. "run_command": Ejecuta comandos de terminal (pruebas, npm, git, compiladores).
+10. "grep": Busca coincidencias de un patrón regex en los archivos (usa "pattern"; "path" opcional).
+11. "glob": Lista archivos/entradas por patrón glob (usa "pattern"; "path" opcional).
+12. "check": Ejecuta el chequeo del proyecto (typecheck → lint → build, el primero disponible).
+13. "delegate_task": Delega UNA tarea secundaria a un worker (${workersListStr}).
+14. "delegate_batch": Delega VARIAS tareas a varios workers EN PARALELO con "tasks": [{ "agent": "...", "prompt": "..." }].
+15. "save_memory": Guarda un hecho o preferencia aprendida en la memoria persistente del proyecto (usa "fact": "regla o aprendizaje concreto").
+16. "finish": Concluye cuando el objetivo del usuario esté 100% completado y verificado.
 
 REGLA DE AUTO-VERIFICACIÓN OBLIGATORIA (PROBAR ANTES DE FINALIZAR):
 - ¡NUNCA des una tarea por finalizada sin haber comprobado tu código en ejecución!
@@ -1074,7 +1127,7 @@ Comienza analizando el proyecto y decidiendo la primera acción en JSON.`;
   /**
    * Genera prompt para turnos de conversación sucesivos
    */
-  private buildTurnPrompt(userGoal: string): string {
+  private buildTurnPrompt(userGoal: string, mentionBlock = ''): string {
     const planNote = this.options.planOnly
       ? '\n[MODO PLAN ONLY: simula write_file/run_command sin aplicarlos; termina con finish + plan].'
       : '';
@@ -1082,9 +1135,9 @@ Comienza analizando el proyecto y decidiendo la primera acción en JSON.`;
 
     return `NUEVA INSTRUCCIÓN DEL USUARIO EN LA SESIÓN DE BARHEL:
 "${userGoal}"
-${planNote}${todosPrompt}
+${mentionBlock}${planNote}${todosPrompt}
 Continúa en este mismo contexto del workspace (${this.toolEngine.getWorkdir()}).
-Recuerda responder ESTRICTAMENTE en formato JSON con tu "thought", tu lista "todos" actualizada y tu "action" (read_file, write_file, run_command, list_directory, grep, glob, check, eval_code, auto_test, delegate_task, delegate_batch, finish).
-Aborda la siguiente tarea pendiente en orden secuencial sin saltarte pasos.`;
+Recuerda responder ESTRICTAMENTE en formato JSON con tu "thought", tu lista "todos" actualizada y tu "action" (read_file, edit_file, write_file, run_command, list_directory, grep, glob, check, eval_code, auto_test, delegate_task, delegate_batch, finish).
+Prefiere "edit_file" sobre "write_file" para modificar archivos existentes. Aborda la siguiente tarea pendiente en orden secuencial sin saltarte pasos.`;
   }
 }

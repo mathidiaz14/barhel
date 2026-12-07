@@ -112,7 +112,7 @@ function connectWs() {
     try {
       const msg = JSON.parse(ev.data);
       handleEvent(msg);
-    } catch {}
+    } catch { }
   };
 }
 
@@ -168,6 +168,12 @@ function handleEvent(msg) {
     case 'progress':
       renderProgress(payload.snapshot);
       break;
+    case 'confirm_request':
+      renderConfirmRequest(msg.sessionId, payload);
+      break;
+    case 'confirm_resolved':
+      markConfirmResolved(payload);
+      break;
     default: break;
   }
 }
@@ -219,7 +225,7 @@ function renderStream(payload) {
   lastStreamText = preview;
   const chars = payload.chars || 0;
   const model = payload.modelName || 'Líder';
-  
+
   let streamEl = $('#current-stream-bubble');
   if (!streamEl) {
     streamEl = addEntry('', 'stream-bubble');
@@ -274,6 +280,8 @@ function renderAction(payload) {
       icon = '📖'; label = 'Read'; target = d.path || ''; break;
     case 'write_file':
       icon = '✏️'; label = 'Write'; target = `${d.path || ''} (${(d.content || '').length} bytes)`; break;
+    case 'edit_file':
+      icon = '✂️'; label = 'Edit'; target = d.path || ''; break;
     case 'list_directory':
       icon = '📂'; label = 'Glob'; target = `"${d.path || '.'}/**/*"`; break;
     case 'run_command':
@@ -349,7 +357,7 @@ function generateDiffHtml(a, b, limit) {
       out += `<div class="diff-line">${escapeHtml(a[i])}</div>`;
       i++; j++;
     } else if (i < a.length && (j >= b.length || a[i] !== b[j]) &&
-               (i + 1 >= a.length || j >= b.length || a[i + 1] === b[j])) {
+      (i + 1 >= a.length || j >= b.length || a[i + 1] === b[j])) {
       out += `<div class="diff-line del">- ${escapeHtml(a[i])}</div>`;
       i++; count++;
     } else if (j < b.length) {
@@ -387,6 +395,62 @@ function renderFinish(payload) {
       <div style="font-size:12.5px;font-weight:400;margin-top:2px;">${escapeHtml(payload.summary || 'El agente ha finalizado todas las operaciones requeridas.')}</div>
     </div>
   `, 'finish');
+}
+
+function renderConfirmRequest(sessionId, payload) {
+  const confirmId = payload.confirmId;
+  if (!confirmId) return;
+  const title = payload.action === 'run_command'
+    ? `¿Ejecutar comando: ${payload.command || ''}?`
+    : (payload.action === 'edit_file'
+      ? `¿Aplicar edición en ${payload.path || ''}?`
+      : `¿Escribir archivo ${payload.path || ''}?`);
+
+  const diffHtml = payload.diff
+    ? `<pre style="margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;">${escapeHtml(payload.diff)}</pre>`
+    : '';
+
+  const entry = addEntry(`
+    <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+      <div style="font-weight:700;color:var(--yellow);">⚠ Confirmación requerida</div>
+      <div style="font-size:13px;">${escapeHtml(title)}</div>
+      ${diffHtml}
+      <div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
+        <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
+        <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
+      </div>
+    </div>
+  `, 'system warn');
+  entry.dataset.confirmId = confirmId;
+
+  const sendDecision = async (approved) => {
+    const actionsEl = entry.querySelector('.confirm-actions');
+    if (actionsEl) {
+      actionsEl.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">${approved ? '✓ Aprobado' : '✖ Rechazado'}</span>`;
+    }
+    try {
+      await fetch(`/api/session/${encodeURIComponent(sessionId)}/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmId, approved }),
+      });
+    } catch {
+      showToast('No se pudo enviar la confirmación al servidor', 'error');
+    }
+  };
+
+  entry.querySelector('.btn-confirm-approve')?.addEventListener('click', () => sendDecision(true));
+  entry.querySelector('.btn-confirm-reject')?.addEventListener('click', () => sendDecision(false));
+}
+
+function markConfirmResolved(payload) {
+  if (!payload || !payload.confirmId) return;
+  const entry = document.querySelector(`[data-confirm-id="${CSS.escape(payload.confirmId)}"]`);
+  if (!entry) return;
+  const actionsEl = entry.querySelector('.confirm-actions');
+  if (actionsEl) {
+    actionsEl.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">${payload.approved ? '✓ Aprobado' : '✖ Rechazado'}</span>`;
+  }
 }
 
 // ─────── Todos & Progress Panels ───────
@@ -906,7 +970,7 @@ async function loadDoctor() {
   runDoctorDiagnostic();
 }
 
-window.startLoginForProvider = async function(provider) {
+window.startLoginForProvider = async function (provider) {
   switchView('auth');
   const { data } = await api('/api/login', { method: 'POST', body: { provider } });
   if (data && data.loginActive) {
@@ -980,8 +1044,8 @@ async function runDoctorDiagnostic() {
   const bannerText = allConnected
     ? `✔ Todos los proveedores (${connectedCount}/${total}) están 100% operativos.`
     : (hasConnected
-        ? `✔ ${connectedCount} de ${total} proveedores conectados y listos para operar. Los modelos conectados están disponibles como Líder o Workers.`
-        : `⚠ Ningún proveedor tiene sesión activa. Inicia sesión en al menos un proveedor con /login para comenzar.`);
+      ? `✔ ${connectedCount} de ${total} proveedores conectados y listos para operar. Los modelos conectados están disponibles como Líder o Workers.`
+      : `⚠ Ningún proveedor tiene sesión activa. Inicia sesión en al menos un proveedor con /login para comenzar.`);
 
   container.innerHTML = `
     <div class="doctor-summary-banner" style="padding:14px 18px;background:${bannerBg};border:1px solid ${bannerColor};border-radius:var(--radius-md);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;">
@@ -1671,7 +1735,7 @@ function init() {
 async function refreshFileTree() {
   const container = $('#file-tree');
   if (!container) return;
-  
+
   const { data } = await api('/api/files');
   if (data && data.tree) {
     container.innerHTML = renderTreeNodes(data.tree);
@@ -1680,25 +1744,28 @@ async function refreshFileTree() {
   }
 }
 
-function renderTreeNodes(nodes) {
+function renderTreeNodes(nodes, depth = 0) {
   if (!nodes || !nodes.length) return '';
   return nodes.map(n => {
     if (n.type === 'dir') {
+      const openCls = depth === 0 ? ' open' : '';
       return `
-        <div class="tree-dir open">
-          <div class="tree-node" onclick="this.parentElement.classList.toggle('open')">
-            <span class="tree-icon">📁</span> ${escapeHtml(n.name)}
+        <div class="tree-dir${openCls}">
+          <div class="tree-node" onclick="this.parentElement.classList.toggle('open')" title="${escapeHtml(n.path)}">
+            <span class="tree-chevron">▸</span>
+            <span class="tree-name">${escapeHtml(n.name)}</span>
           </div>
           <div class="tree-children">
-            ${renderTreeNodes(n.children)}
+            ${renderTreeNodes(n.children, depth + 1)}
           </div>
         </div>
       `;
     } else {
       return `
         <div class="tree-file">
-          <div class="tree-node" onclick="openFileViewer('${escapeHtml(n.path)}')">
-            <span class="tree-icon">📄</span> ${escapeHtml(n.name)}
+          <div class="tree-node" onclick="openFileViewer('${escapeHtml(n.path)}')" title="${escapeHtml(n.path)}">
+            <span class="tree-file-dot"></span>
+            <span class="tree-name">${escapeHtml(n.name)}</span>
           </div>
         </div>
       `;
@@ -1716,7 +1783,7 @@ async function openFileViewer(path) {
       </div>
       <pre><code>${escapeHtml(data.content)}</code></pre>
     `, 'tool-output');
-    
+
     const copyBtn = $('#transcript .btn-copy-code:last-child');
     if (copyBtn) {
       copyBtn.addEventListener('click', () => {
@@ -1727,28 +1794,167 @@ async function openFileViewer(path) {
   }
 }
 
-// ─────── F3.2: Timeline ───────
-function renderTimeline(turns) {
+// ─────── F3.2: Timeline & Checkpoints ───────
+async function renderTimeline(turns) {
   const container = $('#session-timeline');
   if (!container) return;
+
+  let snapshots = [];
+  if (state.currentSessionId) {
+    try {
+      const { data } = await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/snapshots`);
+      if (data && Array.isArray(data.snapshots)) snapshots = data.snapshots;
+    } catch {
+      // silencioso
+    }
+  }
+
+  if (snapshots.length > 0) {
+    container.innerHTML = snapshots.map((s) => `
+      <div class="checkpoint-item">
+        <div class="checkpoint-top">
+          <span class="checkpoint-time">${new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          <div class="checkpoint-btns">
+            ${s.hasPatch ? `<button class="btn-text-tiny" onclick="previewCheckpointDiff('${escapeHtml(s.id)}')">Diff</button>` : ''}
+            <button class="btn-text-tiny" style="color:var(--yellow)" onclick="restoreCheckpoint('${escapeHtml(s.id)}')">Deshacer</button>
+          </div>
+        </div>
+        <div class="checkpoint-prompt">${escapeHtml(s.prompt || 'Checkpoint de turno')}</div>
+      </div>
+    `).join('');
+    return;
+  }
+
   if (!turns || !turns.length) {
     container.innerHTML = 'Sin eventos.';
     return;
   }
   container.innerHTML = turns.map((t, i) => `
-    <div style="font-size: 0.85em; margin-bottom: 8px; border-left: 2px solid var(--blue); padding-left: 8px;">
+    <div style="font-size: 11.5px; margin-bottom: 8px; border-left: 2px solid var(--accent); padding-left: 8px;">
       <div style="color: var(--text-muted)">Turno ${i + 1}</div>
-      <div style="font-weight: 500">${escapeHtml(t.prompt || 'Autónomo')}</div>
+      <div style="font-weight: 500; color: var(--text-secondary)">${escapeHtml(t.prompt || 'Autónomo')}</div>
     </div>
   `).join('');
+}
+
+async function previewCheckpointDiff(snapId) {
+  if (!state.currentSessionId) return;
+  const { data } = await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/snapshots/${encodeURIComponent(snapId)}/diff`);
+  if (data && data.diff) {
+    addEntry(`
+      <div class="tool-output-header">
+        <span>Diff del checkpoint ${escapeHtml(snapId)}</span>
+      </div>
+      <pre>${escapeHtml(data.diff)}</pre>
+    `, 'tool-output');
+  } else {
+    showToast('Este checkpoint no tiene diff guardado', 'info');
+  }
+}
+
+async function restoreCheckpoint(snapId) {
+  if (!state.currentSessionId) return;
+  if (!confirm('¿Restaurar los archivos modificados al estado de este checkpoint?')) return;
+  const { data } = await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/snapshots/${encodeURIComponent(snapId)}/restore`, { method: 'POST' });
+  if (data && data.ok) {
+    showToast('Checkpoint restaurado', 'success');
+    refreshFileTree();
+  } else {
+    showToast(data?.message || 'No se pudo restaurar el checkpoint', 'error');
+  }
+}
+
+// ─────── Autocompletado @archivo / @símbolo ───────
+function initMentionAutocomplete() {
+  const input = $('#chat-input');
+  const wrap = $('#input-container');
+  if (!input || !wrap) return;
+
+  const pop = document.createElement('div');
+  pop.id = 'mention-popover';
+  pop.className = 'mention-popover';
+  pop.hidden = true;
+  wrap.parentElement.style.position = 'relative';
+  wrap.parentElement.insertBefore(pop, wrap);
+
+  let items = [];
+  let selectedIdx = 0;
+  let activeRange = null;
+
+  const hide = () => { pop.hidden = true; items = []; activeRange = null; };
+
+  const applySelection = (item) => {
+    if (!activeRange || !item) return;
+    const val = input.value;
+    const before = val.slice(0, activeRange.start);
+    const after = val.slice(activeRange.end);
+    input.value = `${before}@${item.label} ${after}`;
+    const pos = before.length + item.label.length + 2;
+    input.setSelectionRange(pos, pos);
+    input.focus();
+    hide();
+  };
+
+  const render = () => {
+    if (!items.length) return hide();
+    pop.innerHTML = items.map((it, i) => `
+      <div class="mention-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+        <span class="mention-kind">${it.type === 'symbol' ? 'ƒ' : '·'}</span>
+        <span class="mention-label">${escapeHtml(it.label)}</span>
+        ${it.detail ? `<span class="mention-detail">${escapeHtml(it.detail)}</span>` : ''}
+      </div>
+    `).join('');
+    pop.hidden = false;
+    pop.querySelectorAll('.mention-item').forEach((el) => {
+      el.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        applySelection(items[Number(el.dataset.idx)]);
+      });
+    });
+  };
+
+  input.addEventListener('input', async () => {
+    const pos = input.selectionStart || 0;
+    const before = input.value.slice(0, pos);
+    const match = before.match(/(?:^|\s)@([A-Za-z0-9_./\\-]*)$/);
+    if (!match) return hide();
+    const query = match[1];
+    activeRange = { start: pos - query.length - 1, end: pos };
+    const { data } = await api(`/api/mentions?q=${encodeURIComponent(query)}`);
+    items = (data && Array.isArray(data.items)) ? data.items : [];
+    selectedIdx = 0;
+    render();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (pop.hidden || !items.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + 1) % items.length;
+      render();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx - 1 + items.length) % items.length;
+      render();
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      applySelection(items[selectedIdx]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      hide();
+    }
+  }, true);
+
+  input.addEventListener('blur', () => setTimeout(hide, 150));
 }
 
 // ─────── F3.3: Metrics ───────
 function renderMetrics(turns) {
   if (!turns) return;
-  let fileEdits = 0; 
-  let tokens = turns.length * 1500; 
-  
+  let fileEdits = 0;
+  let tokens = turns.length * 1500;
+
   turns.forEach(t => {
     if (t.thought && t.thought.toolCalls) {
       t.thought.toolCalls.forEach(tc => {
@@ -1760,10 +1966,45 @@ function renderMetrics(turns) {
   const mTurns = $('#met-turns');
   const mTokens = $('#met-tokens');
   const mFiles = $('#met-cmds');
-  
+
   if (mTurns) mTurns.textContent = turns.length;
   if (mTokens) mTokens.textContent = '~' + (tokens / 1000).toFixed(1) + 'k';
   if (mFiles) mFiles.textContent = fileEdits;
 }
 
-document.addEventListener('DOMContentLoaded', init);
+function initLayoutToggles() {
+  const inspector = $('#dashboard');
+  const btnInspector = $('#btn-toggle-inspector');
+  const sidebar = $('#sidebar');
+  const btnSidebar = $('#btn-toggle-sidebar');
+
+  if (inspector && btnInspector) {
+    if (window.innerWidth <= 1180) {
+      inspector.classList.add('collapsed');
+      btnInspector.classList.remove('active');
+    }
+    btnInspector.addEventListener('click', () => {
+      const isCollapsed = inspector.classList.toggle('collapsed');
+      btnInspector.classList.toggle('active', !isCollapsed);
+    });
+  }
+
+  if (sidebar && btnSidebar) {
+    btnSidebar.addEventListener('click', () => {
+      sidebar.classList.toggle('open');
+    });
+    $$('.nav-item').forEach((item) => {
+      item.addEventListener('click', () => {
+        if (window.innerWidth <= 820) {
+          sidebar.classList.remove('open');
+        }
+      });
+    });
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  initLayoutToggles();
+  initMentionAutocomplete();
+  init();
+});

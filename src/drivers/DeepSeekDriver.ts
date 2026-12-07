@@ -23,7 +23,6 @@ export const DEEPSEEK_CONFIG: ProviderConfig = {
       '[contenteditable="true"]',
     ],
     sendButton: [
-      'div.ds-icon-button:has(svg)',
       'div[role="button"][aria-label*="Send"]',
       'div[role="button"][aria-label*="Enviar"]',
       'button[aria-label*="Send"]',
@@ -31,9 +30,7 @@ export const DEEPSEEK_CONFIG: ProviderConfig = {
       'div[class*="send-button"]',
       'div[class*="send-btn"]',
       'div[class*="send_button"]',
-      'div.ds-icon-button',
       'button[type="submit"]',
-      'button:has(svg)',
     ],
     stopButton: [
       'div[role="button"][aria-label*="Stop"]',
@@ -92,8 +89,8 @@ export class DeepSeekDriver extends BaseDriver {
 
     await this.ensureChatPage();
 
-    // 1. Localizar input con polling y auto-healing
-    const inputSelector = await this.findFirstVisibleSelector(this.config.selectors.inputPrompt, 10000);
+    // 1. Localizar input con polling y auto-healing semántico
+    const inputSelector = await this.findFirstVisibleSelector(this.config.selectors.inputPrompt, 10000, true);
     if (!inputSelector) {
       throw new Error(
         'No se encontró el campo de entrada de DeepSeek. Si no has iniciado sesión, ejecuta primero: barhel login deepseek'
@@ -102,66 +99,24 @@ export class DeepSeekDriver extends BaseDriver {
 
     await this.dismissModals();
 
-    // Contar bloques de respuesta previos antes de enviar el nuevo turno
+    // Capturar estado previo del DOM antes de enviar el nuevo turno
     const previousTurnCount = await this.countResponses();
+    const previousText = await this.extractLatestResponse();
 
     // 2. Inyección universal y ultra-fiable del prompt (Clipboard/DataTransfer + fallback)
     await this.injectPrompt(inputSelector, prompt);
 
-    const inputLocator = this.page.locator(inputSelector).first();
-
-    // 3. Disparar el envío:
-    // A) Clic vía JS en el botón de envío
-    await this.page.evaluate(() => {
-      const selectors = [
-        'div.ds-icon-button:has(svg)',
-        'div[role="button"][aria-label*="Send"]',
-        'div[role="button"][aria-label*="Enviar"]',
-        'div[class*="send"]',
-        'div.ds-icon-button',
-        'button[type="submit"]',
-      ];
-      for (const s of selectors) {
-        const btn = document.querySelector(s) as HTMLElement;
-        if (btn) {
-          btn.click();
-          break;
-        }
-      }
-    });
-
-    // B) Clic vía Playwright locator force: true
-    for (const sel of this.config.selectors.sendButton) {
-      try {
-        const sendBtn = this.page.locator(sel).first();
-        if (await sendBtn.isVisible({ timeout: 200 })) {
-          await sendBtn.click({ timeout: 400, force: true });
-          break;
-        }
-      } catch {
-        // Continuar
-      }
-    }
-
-    // C) Tecla Enter y Control+Enter
-    await inputLocator.focus().catch(() => {});
-    await inputLocator.press('Enter').catch(() => {});
-    await inputLocator.press('Control+Enter').catch(() => {});
+    // 3. Disparar envío único confirmado (evita envíos duplicados o clics accidentales)
+    await this.submitPrompt(inputSelector);
 
     // 4. Esperar generación y streaming del NUEVO turno con detección de errores web en vivo
-    await this.waitForCompletion(previousTurnCount, onChunk);
-
-    // 5. Extraer el texto de la última respuesta
-    const responseText = await this.extractLatestResponse();
-    if (!responseText) {
-      const webErr = await this.detectWebErrors();
-      if (webErr) {
-        throw new WebProviderError(`DeepSeek reportó: ${webErr}`, webErr);
-      }
-      throw new Error('No se pudo extraer la respuesta de DeepSeek.');
-    }
-
-    return responseText;
+    return await this.waitForNewResponse(
+      previousTurnCount,
+      previousText,
+      onChunk,
+      () => this.extractLatestResponse(),
+      () => this.countResponses()
+    );
   }
 
   private async countResponses(): Promise<number> {
@@ -173,67 +128,6 @@ export class DeepSeekDriver extends BaseDriver {
       });
     } catch {
       return 0;
-    }
-  }
-
-  private async waitForCompletion(previousCount = 0, onChunk?: (chunk: string) => void): Promise<void> {
-    if (!this.page) return;
-
-    const startTime = Date.now();
-    const maxTimeout = this.config.defaultTimeoutMs;
-    let stableCount = 0;
-    let lastContent = '';
-    let lastStreamLength = 0;
-    let hasStarted = false;
-
-    // Esperar mínimo inicial para que la red procese el envío
-    await this.page.waitForTimeout(1000);
-
-    while (Date.now() - startTime < maxTimeout) {
-      // Detección temprana de errores web (Cloudflare / Rate Limit) sin esperar 5 minutos
-      const webError = await this.detectWebErrors();
-      if (webError) {
-        throw new WebProviderError(`Fallo en DeepSeek: ${webError}`, webError);
-      }
-
-      const streaming = await this.isStreaming();
-      const currentCount = await this.countResponses();
-      const currentContent = (await this.extractLatestResponse()).trim();
-
-      // Transmitir chunks de streaming en vivo si onChunk está suscrito
-      if (onChunk && currentContent.length > lastStreamLength) {
-        const delta = currentContent.slice(lastStreamLength);
-        onChunk(delta);
-        lastStreamLength = currentContent.length;
-      }
-
-      // Detectar si el nuevo turno ha comenzado a generarse
-      if (streaming || currentCount > previousCount || (currentContent.length > 0 && currentContent !== lastContent && hasStarted)) {
-        hasStarted = true;
-      }
-
-      if (hasStarted) {
-        if (!streaming) {
-          if (currentContent.length > 0 && currentContent === lastContent) {
-            stableCount++;
-            if (stableCount >= 3) {
-              // Estabilizado (3 ticks de 500ms = 1.5s sin cambios y sin botón de stop)
-              break;
-            }
-          } else {
-            stableCount = 0;
-          }
-        } else {
-          stableCount = 0;
-        }
-      }
-
-      lastContent = currentContent;
-      try {
-        await this.page.waitForTimeout(500);
-      } catch {
-        break;
-      }
     }
   }
 

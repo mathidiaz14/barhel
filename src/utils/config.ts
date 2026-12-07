@@ -25,6 +25,15 @@ export interface BarhelConfig {
   telegramToken?: string;
   telegramChatId?: string;
   allowedChatIds?: number[];
+  ollama?: {
+    baseUrl?: string;
+    model?: string;
+  };
+  apiProvider?: {
+    baseUrl?: string;
+    model?: string;
+    apiKey?: string;
+  };
 }
 
 const CONFIG_DIR = path.join(os.homedir(), '.dev-agent-sessions');

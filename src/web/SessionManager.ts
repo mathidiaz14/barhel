@@ -44,6 +44,79 @@ export class SessionManager {
   private orchestrators: Map<string, Orchestrator> = new Map();
   private queues: Map<string, Promise<unknown>> = new Map();
   private abortControllers: Map<string, AbortController> = new Map();
+  private pendingConfirmations: Map<
+    string,
+    { sessionId: string; resolve: (allowed: boolean) => void; timer: ReturnType<typeof setTimeout> }
+  > = new Map();
+
+  private stripAnsi(str: string): string {
+    return str.replace(/\x1B\[[0-9;]*[mK]/g, '');
+  }
+
+  private attachWebConfirmHandler(orch: Orchestrator): void {
+    const sessionId = orch.getSessionId();
+    orch.getToolEngine().setConfirmHandler((question, context) => {
+      return new Promise<boolean>((resolve) => {
+        const confirmId = `cfm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const timer = setTimeout(() => {
+          if (this.pendingConfirmations.has(confirmId)) {
+            this.pendingConfirmations.delete(confirmId);
+            EventBus.emit(sessionId, 'confirm_resolved', {
+              confirmId,
+              approved: false,
+              message: 'Confirmación expirada por tiempo límite.',
+            });
+            resolve(false);
+          }
+        }, 5 * 60 * 1000);
+
+        this.pendingConfirmations.set(confirmId, { sessionId, resolve, timer });
+        EventBus.emit(sessionId, 'confirm_request', {
+          confirmId,
+          message: this.stripAnsi(question),
+          action: context.action,
+          path: context.path,
+          command: context.command,
+          diff: context.diff ? this.stripAnsi(context.diff) : undefined,
+        });
+      });
+    });
+  }
+
+  public resolveConfirmation(
+    sessionId: string,
+    confirmId: string,
+    approved: boolean
+  ): { ok: boolean; error?: string } {
+    const pending = this.pendingConfirmations.get(confirmId);
+    if (!pending || pending.sessionId !== sessionId) {
+      return { ok: false, error: 'Confirmación no encontrada o ya expirada.' };
+    }
+    clearTimeout(pending.timer);
+    this.pendingConfirmations.delete(confirmId);
+    EventBus.emit(sessionId, 'confirm_resolved', {
+      confirmId,
+      approved,
+      message: approved ? 'Acción aprobada por el usuario.' : 'Acción rechazada por el usuario.',
+    });
+    pending.resolve(approved);
+    return { ok: true };
+  }
+
+  private cancelPendingConfirmations(sessionId: string): void {
+    for (const [confirmId, pending] of this.pendingConfirmations.entries()) {
+      if (pending.sessionId === sessionId) {
+        clearTimeout(pending.timer);
+        this.pendingConfirmations.delete(confirmId);
+        EventBus.emit(sessionId, 'confirm_resolved', {
+          confirmId,
+          approved: false,
+          message: 'Confirmación cancelada.',
+        });
+        pending.resolve(false);
+      }
+    }
+  }
 
   public getMaxConcurrent(): number {
     return MAX_CONCURRENT_ORCHESTRATORS;
@@ -73,6 +146,7 @@ export class SessionManager {
           workers: sess.workers,
           headless: true,
         });
+        this.attachWebConfirmHandler(orch);
         this.orchestrators.set(sess.id, orch);
         EventBus.register(sess.id, {
           todos: sess.todos || [],
@@ -184,6 +258,7 @@ export class SessionManager {
     };
 
     const orch = new Orchestrator(cliOptions);
+    this.attachWebConfirmHandler(orch);
     const sessionId = orch.getSessionId();
 
     EventBus.register(sessionId, {
@@ -248,6 +323,7 @@ export class SessionManager {
   public async interrupt(sessionId: string): Promise<CommandResult> {
     const orch = this.orchestrators.get(sessionId);
     if (!orch) return { ok: false, output: '', message: 'Sesión no encontrada.' };
+    this.cancelPendingConfirmations(sessionId);
     if (!orch.isTurnRunning) return { ok: true, output: 'No hay ningún turno en ejecución.' };
     await orch.interruptCurrentTurn();
     EventBus.emit(sessionId, 'interrupt', { message: 'Generación cancelada por el usuario.' });
@@ -257,6 +333,7 @@ export class SessionManager {
   public async closeSession(sessionId: string): Promise<CommandResult> {
     const orch = this.orchestrators.get(sessionId);
     if (!orch) return { ok: false, output: '', message: 'Sesión no encontrada.' };
+    this.cancelPendingConfirmations(sessionId);
     await orch.shutdown();
     this.orchestrators.delete(sessionId);
     this.queues.delete(sessionId);

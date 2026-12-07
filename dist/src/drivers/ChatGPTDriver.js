@@ -1,4 +1,4 @@
-import { BaseDriver, WebProviderError } from './BaseDriver.js';
+import { BaseDriver } from './BaseDriver.js';
 import { ProviderType } from '../types/providers.js';
 export const CHATGPT_CONFIG = {
     id: ProviderType.CHATGPT,
@@ -22,8 +22,6 @@ export const CHATGPT_CONFIG = {
             'button[aria-label*="Send prompt"]',
             'button[aria-label*="Send message"]',
             'button[aria-label*="Enviar mensaje"]',
-            'button:has(svg[viewBox="0 0 24 24"])',
-            'button:has(svg)',
         ],
         stopButton: [
             'button[data-testid="stop-button"]',
@@ -69,83 +67,19 @@ export class ChatGPTDriver extends BaseDriver {
         if (!this.page)
             throw new Error('Driver ChatGPT no está inicializado.');
         await this.ensureChatPage();
-        const inputSelector = await this.findFirstVisibleSelector(this.config.selectors.inputPrompt, 10000);
+        const inputSelector = await this.findFirstVisibleSelector(this.config.selectors.inputPrompt, 10000, true);
         if (!inputSelector) {
             throw new Error('No se encontró el campo de entrada de ChatGPT. Inicia sesión con: barhel login chatgpt');
         }
         await this.dismissModals();
+        const previousCount = await this.countResponseBlocks();
+        const previousText = await this.extractLatestResponse();
         // 1. Inyectar prompt con soporte para ProseMirror y ContentEditable de ChatGPT
         await this.injectPrompt(inputSelector, prompt);
-        await this.page.waitForTimeout(300);
-        // 2. Disparar envío
-        let sent = false;
-        const sendSelector = await this.findFirstVisibleSelector(this.config.selectors.sendButton, 1500);
-        if (sendSelector) {
-            try {
-                const sendBtn = this.page.locator(sendSelector).first();
-                if (await sendBtn.isVisible({ timeout: 400 })) {
-                    await sendBtn.click({ force: true, timeout: 800 });
-                    sent = true;
-                }
-            }
-            catch {
-                // Fallback
-            }
-        }
-        if (!sent) {
-            const inputLocator = this.page.locator(inputSelector).first();
-            await inputLocator.focus().catch(() => { });
-            await inputLocator.press('Enter').catch(() => { });
-        }
-        await this.page.waitForTimeout(1500);
-        await this.waitForCompletion(onChunk);
-        const responseText = await this.extractLatestResponse();
-        if (!responseText) {
-            const webErr = await this.detectWebErrors();
-            if (webErr) {
-                throw new WebProviderError(`ChatGPT error: ${webErr}`, webErr);
-            }
-            throw new Error('No se pudo extraer la respuesta de ChatGPT.');
-        }
-        return responseText;
-    }
-    async waitForCompletion(onChunk) {
-        if (!this.page)
-            return;
-        const startTime = Date.now();
-        const maxTimeout = this.config.defaultTimeoutMs;
-        let stableCount = 0;
-        let lastContent = '';
-        let lastStreamLength = 0;
-        while (Date.now() - startTime < maxTimeout) {
-            const webErr = await this.detectWebErrors();
-            if (webErr) {
-                throw new WebProviderError(`ChatGPT reportó: ${webErr}`, webErr);
-            }
-            const streaming = await this.isStreaming();
-            const currentContent = (await this.extractLatestResponse()).trim();
-            if (onChunk && currentContent.length > lastStreamLength) {
-                const delta = currentContent.slice(lastStreamLength);
-                onChunk(delta);
-                lastStreamLength = currentContent.length;
-            }
-            if (!streaming) {
-                if (currentContent.length > 0 && currentContent === lastContent) {
-                    stableCount++;
-                    if (stableCount >= 3) {
-                        break;
-                    }
-                }
-                else {
-                    stableCount = 0;
-                }
-            }
-            else {
-                stableCount = 0;
-            }
-            lastContent = currentContent;
-            await this.page.waitForTimeout(500);
-        }
+        // 2. Disparar envío único confirmado
+        await this.submitPrompt(inputSelector);
+        // 3. Esperar respuesta nueva y estabilizada
+        return await this.waitForNewResponse(previousCount, previousText, onChunk, () => this.extractLatestResponse());
     }
     async extractLatestResponse() {
         if (!this.page)

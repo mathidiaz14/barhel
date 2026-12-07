@@ -189,14 +189,16 @@ export class BaseDriver {
             }
             catch (err) {
                 if (isProfileCorruptionError(err)) {
-                    logger.warn('Posible corrupción de perfil detectada. Usando directorio de sesión temporal...');
-                    // Usar un directorio temporal para evitar problemas de locks de archivos.
-                    // Chrome regenera la estructura completa en el primer lanzamiento.
+                    logger.warn('Bloqueo o cierre inesperado del perfil detectado. Liberando procesos y locks de sesión...');
+                    await killStaleBrowserProcesses();
+                    // Limpiar solo archivos de lock para conservar cookies y sesión autenticada
+                    const { rm } = await import('node:fs/promises');
                     const { join } = await import('node:path');
-                    const tempSessionDir = join(sessionDir + '-tmp-' + Date.now());
+                    for (const lockFile of ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile']) {
+                        await rm(join(sessionDir, lockFile), { force: true }).catch(() => { });
+                    }
                     try {
-                        await killStaleBrowserProcesses();
-                        this.context = await doLaunch(launchOptions, tempSessionDir);
+                        this.context = await doLaunch(launchOptions);
                     }
                     catch (retryErr) {
                         if (isSandboxError(retryErr)) {
@@ -205,10 +207,10 @@ export class BaseDriver {
                                 ignoreDefaultArgs: ['--enable-automation'],
                                 args: [...launchOptions.args, '--no-sandbox', '--disable-setuid-sandbox'],
                             };
-                            this.context = await doLaunch(fallbackOptions, tempSessionDir);
+                            this.context = await doLaunch(fallbackOptions);
                         }
                         else {
-                            throw retryErr;
+                            throw new Error(`No se pudo abrir el perfil de ${this.config.displayName} (puede haber otra ventana usando la sesión). Cierra navegadores bloqueados o ejecuta: barhel login ${this.config.id}. Detalle: ${retryErr?.message || retryErr}`);
                         }
                     }
                 }
@@ -576,9 +578,10 @@ export class BaseDriver {
         }
     }
     /**
-     * Helper seguro para encontrar un elemento entre una lista de selectores alternativos con auto-healing
+     * Helper seguro para encontrar un elemento entre una lista de selectores alternativos.
+     * El auto-healing semántico solo se activa cuando se busca explícitamente el input de prompt.
      */
-    async findFirstVisibleSelector(selectors, timeoutMs = 8000) {
+    async findFirstVisibleSelector(selectors, timeoutMs = 8000, allowSemanticInputFallback = false) {
         if (!this.page)
             return null;
         const start = Date.now();
@@ -586,7 +589,7 @@ export class BaseDriver {
             for (const sel of selectors) {
                 try {
                     const el = this.page.locator(sel).first();
-                    if (await el.isVisible({ timeout: 400 })) {
+                    if (await el.isVisible({ timeout: 300 })) {
                         return sel;
                     }
                 }
@@ -594,13 +597,199 @@ export class BaseDriver {
                     // Probar siguiente selector
                 }
             }
-            await this.page.waitForTimeout(300);
+            await this.page.waitForTimeout(250);
         }
-        // Auto-healing fallback
-        const semantic = await this.findSemanticInput();
-        if (semantic)
-            return semantic;
+        if (allowSemanticInputFallback) {
+            const semantic = await this.findSemanticInput();
+            if (semantic)
+                return semantic;
+        }
         return null;
+    }
+    /**
+     * Verifica si el campo de entrada quedó vacío (útil para confirmar si el prompt ya se envió)
+     */
+    async isInputEmpty(inputSelector) {
+        if (!this.page)
+            return true;
+        try {
+            return await this.page.evaluate((sel) => {
+                const el = document.querySelector(sel);
+                if (!el)
+                    return true;
+                if ('value' in el && typeof el.value === 'string') {
+                    return el.value.trim().length === 0;
+                }
+                return (el.innerText || el.textContent || '').trim().length === 0;
+            }, inputSelector);
+        }
+        catch {
+            return false;
+        }
+    }
+    /**
+     * Envía el prompt de forma controlada (1 sola acción efectiva) verificando si el input se vació
+     * para evitar envíos duplicados o clics en botones irrelevantes.
+     */
+    async submitPrompt(inputSelector) {
+        if (!this.page)
+            return;
+        const sendSelector = await this.findFirstVisibleSelector(this.config.selectors.sendButton, 1200, false);
+        if (sendSelector) {
+            try {
+                const sendBtn = this.page.locator(sendSelector).first();
+                const isDisabled = await sendBtn.isDisabled({ timeout: 250 }).catch(() => false);
+                if (!isDisabled && (await sendBtn.isVisible({ timeout: 300 }))) {
+                    await sendBtn.click({ force: true, timeout: 800 });
+                    await this.page.waitForTimeout(350);
+                    if ((await this.isInputEmpty(inputSelector)) || (await this.isStreaming())) {
+                        return;
+                    }
+                }
+            }
+            catch {
+                // Fallback a teclado
+            }
+        }
+        const inputLocator = this.page.locator(inputSelector).first();
+        await inputLocator.focus().catch(() => { });
+        await inputLocator.press('Enter').catch(() => { });
+        await this.page.waitForTimeout(350);
+        if ((await this.isInputEmpty(inputSelector)) || (await this.isStreaming())) {
+            return;
+        }
+        await inputLocator.press('Control+Enter').catch(() => { });
+        await this.page.waitForTimeout(300);
+    }
+    /**
+     * Cuenta los bloques de respuesta actualmente presentes en el DOM
+     */
+    async countResponseBlocks(selectors = this.config.selectors.responseContainer) {
+        if (!this.page)
+            return 0;
+        try {
+            return await this.page.evaluate((sels) => {
+                let maxCount = 0;
+                for (const sel of sels) {
+                    try {
+                        const count = document.querySelectorAll(sel).length;
+                        if (count > maxCount)
+                            maxCount = count;
+                    }
+                    catch {
+                        // Selector inválido en querySelectorAll
+                    }
+                }
+                return maxCount;
+            }, selectors);
+        }
+        catch {
+            return 0;
+        }
+    }
+    /**
+     * Extrae el texto limpio del último bloque de respuesta del asistente
+     */
+    async extractLatestResponseText(selectors = this.config.selectors.responseContainer) {
+        if (!this.page)
+            return '';
+        try {
+            const text = await this.page.evaluate((sels) => {
+                for (const sel of sels) {
+                    try {
+                        const els = Array.from(document.querySelectorAll(sel));
+                        if (els.length > 0) {
+                            const last = els[els.length - 1];
+                            const clone = last.cloneNode(true);
+                            clone
+                                .querySelectorAll('button, svg, mat-icon, [class*="action"], [class*="button"]')
+                                .forEach((n) => n.remove());
+                            const t = clone.innerText?.trim() || clone.textContent?.trim() || '';
+                            if (t.length > 0)
+                                return t;
+                        }
+                    }
+                    catch {
+                        // Ignorar selector no soportado por querySelectorAll
+                    }
+                }
+                return '';
+            }, selectors);
+            return text ? text.trim() : '';
+        }
+        catch {
+            return '';
+        }
+    }
+    /**
+     * Espera a que aparezca una respuesta NUEVA (distinta al turno previo), emite deltas en streaming
+     * y termina en cuanto el contenido se estabiliza y deja de hacer streaming.
+     */
+    async waitForNewResponse(previousCount, previousText, onChunk, extractFn, countFn) {
+        if (!this.page)
+            return '';
+        const readText = extractFn || (() => this.extractLatestResponseText());
+        const readCount = countFn || (() => this.countResponseBlocks());
+        const startTime = Date.now();
+        const maxTimeout = this.config.defaultTimeoutMs;
+        let hasNewResponse = false;
+        let stableCount = 0;
+        let lastContent = '';
+        let lastStreamLength = 0;
+        // Pausa breve inicial para que el frontend registre el envío
+        await this.page.waitForTimeout(500);
+        while (Date.now() - startTime < maxTimeout) {
+            const webErr = await this.detectWebErrors();
+            if (webErr) {
+                throw new WebProviderError(`${this.config.displayName} reportó: ${webErr}`, webErr);
+            }
+            const streaming = await this.isStreaming();
+            const currentCount = await readCount();
+            const currentContent = (await readText()).trim();
+            if (!hasNewResponse &&
+                (currentCount > previousCount ||
+                    streaming ||
+                    (currentContent.length > 0 && currentContent !== previousText))) {
+                hasNewResponse = true;
+            }
+            if (hasNewResponse) {
+                if (onChunk && currentContent.length > lastStreamLength) {
+                    const delta = currentContent.slice(lastStreamLength);
+                    onChunk(delta);
+                    lastStreamLength = currentContent.length;
+                }
+                if (!streaming) {
+                    if (currentContent.length > 0 && currentContent === lastContent) {
+                        stableCount++;
+                        if (stableCount >= 3) {
+                            return currentContent;
+                        }
+                    }
+                    else {
+                        stableCount = 0;
+                    }
+                }
+                else {
+                    stableCount = 0;
+                }
+                lastContent = currentContent;
+            }
+            try {
+                await this.page.waitForTimeout(400);
+            }
+            catch {
+                break;
+            }
+        }
+        const finalText = (await readText()).trim();
+        if (hasNewResponse && finalText.length > 0) {
+            return finalText;
+        }
+        const webErr = await this.detectWebErrors();
+        if (webErr) {
+            throw new WebProviderError(`${this.config.displayName} error: ${webErr}`, webErr);
+        }
+        throw new Error(`No se recibió una respuesta nueva de ${this.config.displayName} (timeout o cambio de selectores).`);
     }
     /**
      * Diagnóstico exhaustivo de salud, autenticación y selectores de UI del proveedor
@@ -638,9 +827,9 @@ export class BaseDriver {
                 .count()
                 .catch(() => 0);
             const cloudflareBlocked = title.toLowerCase().includes('just a moment') || cfCount > 0;
-            const inputSelector = await this.findFirstVisibleSelector(this.config.selectors.inputPrompt, 4000);
-            const sendButtonSelector = await this.findFirstVisibleSelector(this.config.selectors.sendButton, 1500);
-            const responseContainerSelector = await this.findFirstVisibleSelector(this.config.selectors.responseContainer, 1500);
+            const inputSelector = await this.findFirstVisibleSelector(this.config.selectors.inputPrompt, 4000, true);
+            const sendButtonSelector = await this.findFirstVisibleSelector(this.config.selectors.sendButton, 1500, false);
+            const responseContainerSelector = await this.findFirstVisibleSelector(this.config.selectors.responseContainer, 1500, false);
             const authenticated = !isLoginUrl && !cloudflareBlocked && inputSelector !== null;
             let authReason;
             if (!authenticated) {
@@ -709,13 +898,13 @@ export class BaseDriver {
         if (!this.page)
             return [];
         const checks = [
-            { name: 'inputPrompt', selectors: this.config.selectors.inputPrompt },
-            { name: 'sendButton', selectors: this.config.selectors.sendButton },
-            { name: 'responseContainer', selectors: this.config.selectors.responseContainer },
+            { name: 'inputPrompt', selectors: this.config.selectors.inputPrompt, allowSemantic: true },
+            { name: 'sendButton', selectors: this.config.selectors.sendButton, allowSemantic: false },
+            { name: 'responseContainer', selectors: this.config.selectors.responseContainer, allowSemantic: false },
         ];
         const results = [];
         for (const ch of checks) {
-            const selector = await this.findFirstVisibleSelector(ch.selectors, 6000);
+            const selector = await this.findFirstVisibleSelector(ch.selectors, 6000, ch.allowSemantic);
             results.push({ name: ch.name, found: selector !== null, selector: selector ?? undefined });
         }
         return results;

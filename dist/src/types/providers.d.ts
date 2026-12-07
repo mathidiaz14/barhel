@@ -5,7 +5,9 @@ export declare enum ProviderType {
     GEMINI = "gemini",
     QWEN = "qwen",
     MISTRAL = "mistral",
-    PERPLEXITY = "perplexity"
+    PERPLEXITY = "perplexity",
+    OLLAMA = "ollama",
+    API = "api"
 }
 export interface ProviderSelectors {
     inputPrompt: string[];

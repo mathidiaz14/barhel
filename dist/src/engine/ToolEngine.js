@@ -9,6 +9,8 @@ import { execAsync } from '../utils/exec.js';
 import { CodeGraphEngine } from '../codegraph/CodeGraphEngine.js';
 import { SkillManager } from '../skills/SkillManager.js';
 import { TestSandbox } from '../testing/TestSandbox.js';
+import { MemoryStore } from '../utils/MemoryStore.js';
+import { McpClientManager } from '../mcp/McpClientManager.js';
 const DEFAULT_DENY_PATTERNS = [
     'rm\\s+-(?:rf|r\\s+f|f\\s+r|fr)\\b',
     'mkfs(?:\\.\\w+)?\\b',
@@ -25,6 +27,7 @@ export class ToolEngine {
     policies;
     codegraphEngine;
     testSandbox;
+    mcpManager;
     IGNORED_DIRS = new Set([
         'node_modules',
         '.git',
@@ -37,6 +40,7 @@ export class ToolEngine {
         'coverage',
     ]);
     workdirReal;
+    confirmHandler;
     constructor(workdir = process.cwd(), autonomous = false, policies) {
         this.workdir = path.resolve(workdir);
         this.workdirReal = this.resolveRealPath(this.workdir);
@@ -48,6 +52,10 @@ export class ToolEngine {
         };
         this.codegraphEngine = new CodeGraphEngine(this.workdir);
         this.testSandbox = new TestSandbox(this.workdir);
+        this.mcpManager = new McpClientManager(this.workdir);
+    }
+    getMcpManager() {
+        return this.mcpManager;
     }
     getCodeGraph() {
         return this.codegraphEngine;
@@ -71,6 +79,7 @@ export class ToolEngine {
         this.workdirReal = this.resolveRealPath(this.workdir);
         this.codegraphEngine = new CodeGraphEngine(this.workdir);
         this.testSandbox = new TestSandbox(this.workdir);
+        this.mcpManager.setWorkdir(this.workdir);
     }
     setAutonomous(autonomous) {
         this.autonomous = autonomous;
@@ -81,6 +90,9 @@ export class ToolEngine {
     isPlanOnly() {
         return this.planOnly;
     }
+    setConfirmHandler(handler) {
+        this.confirmHandler = handler;
+    }
     /**
      * Ejecuta una acción ReAct solicitada por el modelo
      */
@@ -88,9 +100,11 @@ export class ToolEngine {
         try {
             switch (action.type) {
                 case 'read_file':
-                    return await this.readFile(action.path);
+                    return await this.readFile(action.path, action.startLine, action.endLine);
                 case 'write_file':
                     return await this.writeFileWithConfirmation(action.path, action.content ?? '');
+                case 'edit_file':
+                    return await this.editFileWithConfirmation(action.path, action.oldText ?? '', action.newText ?? '');
                 case 'run_command':
                     return await this.runCommandWithConfirmation(action.command);
                 case 'list_directory':
@@ -109,6 +123,18 @@ export class ToolEngine {
                     return await this.executeCodeGraph(action.symbol, action.query);
                 case 'use_skill':
                     return await this.executeSkill(action.skill);
+                case 'save_memory': {
+                    const fact = (action.fact || '').trim();
+                    if (!fact) {
+                        return { success: false, output: 'Se requiere "fact" para guardar en memoria.', error: 'fact vacío' };
+                    }
+                    MemoryStore.add(this.workdir, fact);
+                    return { success: true, output: `Memoria persistente guardada: "${fact}"` };
+                }
+                case 'mcp_call':
+                    return await this.executeMcpCall(action.server, action.tool, action.args || {});
+                case 'webhook':
+                    return await this.executeWebhook(action.url, action.method, action.headers, action.body);
                 case 'finish':
                     return {
                         success: true,
@@ -145,9 +171,9 @@ export class ToolEngine {
         }
     }
     /**
-     * Lee el contenido de un archivo en texto plano UTF-8
+     * Lee el contenido de un archivo en texto plano UTF-8, con soporte opcional de rango de líneas
      */
-    async readFile(relPath) {
+    async readFile(relPath, startLine, endLine) {
         const fullPath = this.resolveSafePath(relPath);
         if (!fs.existsSync(fullPath)) {
             return {
@@ -165,9 +191,108 @@ export class ToolEngine {
             };
         }
         const content = fs.readFileSync(fullPath, 'utf-8');
+        const lines = content.split(/\r?\n/);
+        const totalLines = lines.length;
+        if (startLine !== undefined || endLine !== undefined) {
+            const from = Math.max(1, Math.floor(startLine ?? 1));
+            const to = Math.min(totalLines, Math.floor(endLine ?? Math.min(totalLines, from + 200)));
+            if (from > totalLines) {
+                return {
+                    success: false,
+                    error: `startLine (${from}) excede el total de líneas (${totalLines}).`,
+                    output: `Error: "${relPath}" tiene solo ${totalLines} líneas.`,
+                };
+            }
+            const slice = lines
+                .slice(from - 1, to)
+                .map((line, i) => `${from + i}: ${line}`)
+                .join('\n');
+            return {
+                success: true,
+                output: `[${relPath} líneas ${from}-${to} de ${totalLines}]\n${slice}`,
+            };
+        }
+        // Para archivos grandes (> 300 líneas), devolver numerado y acotado sugiriendo startLine/endLine
+        const MAX_DEFAULT_LINES = 300;
+        if (totalLines > MAX_DEFAULT_LINES) {
+            const head = lines
+                .slice(0, MAX_DEFAULT_LINES)
+                .map((line, i) => `${i + 1}: ${line}`)
+                .join('\n');
+            return {
+                success: true,
+                output: `[${relPath} líneas 1-${MAX_DEFAULT_LINES} de ${totalLines} (truncado; usa startLine/endLine para leer el resto)]\n${head}`,
+            };
+        }
         return {
             success: true,
             output: content,
+        };
+    }
+    /**
+     * Edita parcialmente un archivo reemplazando un bloque exacto (oldText -> newText)
+     */
+    async editFileWithConfirmation(relPath, oldText, newText) {
+        const fullPath = this.resolveSafePath(relPath);
+        if (!fs.existsSync(fullPath)) {
+            return {
+                success: false,
+                error: `El archivo no existe: ${relPath}`,
+                output: `Error: No se puede editar "${relPath}" porque no existe. Usa write_file para crearlo.`,
+            };
+        }
+        const originalContent = fs.readFileSync(fullPath, 'utf-8');
+        // Normalizar CRLF si el archivo tiene \r\n pero el LLM envió \n
+        const usesCRLF = originalContent.includes('\r\n') && !oldText.includes('\r\n');
+        const normalizedOld = usesCRLF ? oldText.replace(/\n/g, '\r\n') : oldText;
+        const normalizedNew = usesCRLF ? newText.replace(/\n/g, '\r\n') : newText;
+        const firstIdx = originalContent.indexOf(normalizedOld);
+        if (firstIdx === -1) {
+            return {
+                success: false,
+                error: `No se encontró el bloque oldText en ${relPath}`,
+                output: `Error: No se encontró coincidencia exacta de "oldText" en "${relPath}". Lee el archivo con read_file (usando startLine/endLine) y copia el fragmento exacto incluyendo indentación.`,
+            };
+        }
+        const secondIdx = originalContent.indexOf(normalizedOld, firstIdx + normalizedOld.length);
+        if (secondIdx !== -1) {
+            return {
+                success: false,
+                error: `Múltiples coincidencias de oldText en ${relPath}`,
+                output: `Error: "oldText" aparece más de una vez en "${relPath}". Incluye 2-3 líneas de contexto alrededor para que la coincidencia sea única.`,
+            };
+        }
+        const updatedContent = originalContent.slice(0, firstIdx) + normalizedNew + originalContent.slice(firstIdx + normalizedOld.length);
+        if (this.planOnly) {
+            const diffPreview = this.createDiffPreview(fullPath, updatedContent);
+            return {
+                success: true,
+                output: `[PLAN] Editaría "${relPath}":\n${diffPreview || '(cambios aplicados)'}`,
+            };
+        }
+        const diffPreview = this.createDiffPreview(fullPath, updatedContent);
+        if (!this.autonomous) {
+            const promptLines = [`¿Aplicar edición en [${pc.yellow(relPath)}]?`];
+            if (diffPreview) {
+                promptLines.push(diffPreview);
+            }
+            const allowed = await this.requestUserConfirmation(promptLines.join('\n'), {
+                action: 'edit_file',
+                path: relPath,
+                diff: diffPreview,
+            });
+            if (!allowed) {
+                return {
+                    success: false,
+                    output: `El usuario rechazó la edición del archivo: ${relPath}`,
+                    error: 'Operación cancelada por el usuario.',
+                };
+            }
+        }
+        fs.writeFileSync(fullPath, updatedContent, 'utf-8');
+        return {
+            success: true,
+            output: `Archivo "${relPath}" editado correctamente (${originalContent.length} → ${updatedContent.length} bytes).`,
         };
     }
     /**
@@ -196,7 +321,11 @@ export class ToolEngine {
             if (diffPreview) {
                 promptLines.push(diffPreview);
             }
-            const allowed = await this.requestUserConfirmation(promptLines.join('\n'));
+            const allowed = await this.requestUserConfirmation(promptLines.join('\n'), {
+                action: 'write_file',
+                path: relPath,
+                diff: diffPreview,
+            });
             if (!allowed) {
                 return {
                     success: false,
@@ -258,7 +387,10 @@ export class ToolEngine {
         const needsConfirm = !this.autonomous && !allowPattern;
         if (needsConfirm) {
             const promptText = `¿Ejecutar comando en terminal [${pc.cyan(command)}]?`;
-            const allowed = await this.requestUserConfirmation(promptText);
+            const allowed = await this.requestUserConfirmation(promptText, {
+                action: 'run_command',
+                command,
+            });
             if (!allowed) {
                 return {
                     success: false,
@@ -522,9 +654,12 @@ export class ToolEngine {
         };
     }
     /**
-     * Pregunta interactiva en terminal [y/N]
+     * Pregunta interactiva: usa confirmHandler inyectado (ej. Web UI) o readline [y/N] en CLI
      */
-    async requestUserConfirmation(question) {
+    async requestUserConfirmation(question, context) {
+        if (this.confirmHandler) {
+            return await this.confirmHandler(question, context);
+        }
         const rl = readline.createInterface({
             input: process.stdin,
             output: process.stdout,
@@ -697,6 +832,59 @@ export class ToolEngine {
             output: `[RESULTADO PRUEBAS DEL PROYECTO (${result.success ? 'PASARON ✓' : 'FALLARON ✖'} - ${result.durationMs}ms)]:\n${result.output}`,
             error: result.error,
         };
+    }
+    /**
+     * Ejecuta una herramienta en un servidor MCP configurado (respeta confirmaciones en modo seguro)
+     */
+    async executeMcpCall(server, tool, args) {
+        if (this.planOnly) {
+            return {
+                success: true,
+                output: `[PLAN] Llamaría a MCP ${server}/${tool} con args: ${JSON.stringify(args)}`,
+            };
+        }
+        if (!this.autonomous) {
+            const allowed = await this.requestUserConfirmation(`¿Ejecutar herramienta MCP [${pc.cyan(`${server}/${tool}`)}]?`, { action: 'run_command', command: `mcp:${server}/${tool}` });
+            if (!allowed) {
+                return {
+                    success: false,
+                    output: `El usuario rechazó la llamada MCP: ${server}/${tool}`,
+                    error: 'Operación MCP cancelada por el usuario.',
+                };
+            }
+        }
+        const output = await this.mcpManager.callTool(server, tool, args);
+        return { success: true, output };
+    }
+    /**
+     * Ejecuta una petición HTTP webhook externa
+     */
+    async executeWebhook(url, method = 'POST', headers, body) {
+        if (!url) {
+            return { success: false, output: 'Se requiere el parámetro "url".' };
+        }
+        try {
+            const fetchOpts = {
+                method: method.toUpperCase(),
+                headers: {
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'Barhel-Agent/1.0',
+                    ...(headers || {})
+                }
+            };
+            if (['POST', 'PUT', 'PATCH'].includes(fetchOpts.method) && body) {
+                fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
+            }
+            const response = await fetch(url, fetchOpts);
+            const resText = await response.text();
+            return {
+                success: response.ok,
+                output: `Status: ${response.status} ${response.statusText}\nBody:\n${resText.substring(0, 1500)}${resText.length > 1500 ? '...(truncado)' : ''}`
+            };
+        }
+        catch (err) {
+            return { success: false, output: `Fallo al enviar webhook: ${err.message}` };
+        }
     }
 }
 //# sourceMappingURL=ToolEngine.js.map

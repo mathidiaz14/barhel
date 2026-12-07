@@ -15,6 +15,9 @@ import { logger } from '../utils/logger.js';
 import { getBarhelVersion } from '../utils/version.js';
 import { MemoryStore } from '../utils/MemoryStore.js';
 import { PromptLibrary } from '../utils/PromptLibrary.js';
+import { MentionResolver } from '../utils/MentionResolver.js';
+import { SnapshotManager } from '../engine/SnapshotManager.js';
+import { ProjectRules } from '../utils/ProjectRules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -54,7 +57,7 @@ export class WebServer {
     });
 
     this.wss.on('connection', (ws) => {
-      ws.on('error', () => {});
+      ws.on('error', () => { });
     });
 
     EventBus.subscribe((msg) => this.broadcast(msg));
@@ -132,8 +135,9 @@ export class WebServer {
   }
 
   private async handleStatic(pathname: string, res: http.ServerResponse): Promise<void> {
-    let filePath = pathname === '/' ? path.join(STATIC_DIR, 'index.html') : path.join(STATIC_DIR, pathname);
-    if (!filePath.startsWith(STATIC_DIR)) {
+    const filePath = pathname === '/' ? path.join(STATIC_DIR, 'index.html') : path.resolve(STATIC_DIR, pathname.replace(/^\/+/, ''));
+    const relStatic = path.relative(STATIC_DIR, filePath);
+    if (relStatic.startsWith('..') || path.isAbsolute(relStatic)) {
       res.writeHead(403).end('Forbidden');
       return;
     }
@@ -264,6 +268,36 @@ export class WebServer {
         return this.sendJson(res, 200, { history });
       }
 
+      // Autocompletado de menciones @archivo y @símbolo
+      if (pathname === '/api/mentions' && method === 'GET') {
+        const q = url.searchParams.get('q') || '';
+        const active = this.sessionManager.getActiveSessions()[0];
+        const orch = active ? this.sessionManager.getSession(active.sessionId) : undefined;
+        const workdir = orch ? orch.getWorkdir() : this.workdir;
+        const codeGraph = orch ? orch.getToolEngine().getCodeGraph() : undefined;
+        const items = await MentionResolver.searchCandidates(workdir, q, codeGraph, 15);
+        return this.sendJson(res, 200, { items });
+      }
+
+      // Estado de servidores MCP conectados
+      if (pathname === '/api/mcp' && method === 'GET') {
+        const active = this.sessionManager.getActiveSessions()[0];
+        const orch = active ? this.sessionManager.getSession(active.sessionId) : undefined;
+        if (!orch) return this.sendJson(res, 200, { servers: [] });
+        await orch.getToolEngine().getMcpManager().ensureConnected();
+        return this.sendJson(res, 200, { servers: orch.getToolEngine().getMcpManager().listStatus() });
+      }
+
+      // Reglas de proyecto (BARHEL.md)
+      if (pathname === '/api/rules' && method === 'GET') {
+        const info = ProjectRules.loadRules(this.workdir);
+        return this.sendJson(res, 200, { rules: info });
+      }
+      if (pathname === '/api/rules/init' && method === 'POST') {
+        const resInit = ProjectRules.initTemplate(this.workdir);
+        return this.sendJson(res, 200, { ok: true, ...resInit });
+      }
+
       // Archivos (F3.1)
       if (pathname === '/api/files' && method === 'GET') {
         const getTree = (dir: string, depth = 0): any[] => {
@@ -291,11 +325,14 @@ export class WebServer {
       }
 
       if (pathname === '/api/files/content' && method === 'GET') {
-        const relPath = params.get('path');
+        const relPath = url.searchParams.get('path');
         if (!relPath) return this.sendJson(res, 400, { error: 'path param is required' });
-        const absPath = path.join(this.workdir, relPath);
-        // Basic security check
-        if (!absPath.startsWith(this.workdir)) return this.sendJson(res, 403, { error: 'Access denied' });
+        const rootDir = path.resolve(this.workdir);
+        const absPath = path.resolve(rootDir, relPath);
+        const rel = path.relative(rootDir, absPath);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+          return this.sendJson(res, 403, { error: 'Access denied' });
+        }
         try {
           const content = fs.readFileSync(absPath, 'utf-8');
           return this.sendJson(res, 200, { content });
@@ -537,6 +574,45 @@ export class WebServer {
           return this.sendJson(res, result.ok ? 200 : 400, { ok: result.ok, output: result.output, message: result.message || '' });
         }
 
+        // Checkpoints / Snapshots de la sesión
+        if (sub === 'snapshots' && method === 'GET') {
+          const orch = this.sessionManager.getSession(sessionId);
+          const workdir = orch ? orch.getWorkdir() : this.workdir;
+          const snapshots = SnapshotManager.listSnapshots(workdir, sessionId);
+          return this.sendJson(res, 200, { ok: true, snapshots });
+        }
+
+        const snapDiffMatch = sub.match(/^snapshots\/([^/]+)\/diff$/);
+        if (snapDiffMatch && method === 'GET') {
+          const orch = this.sessionManager.getSession(sessionId);
+          const workdir = orch ? orch.getWorkdir() : this.workdir;
+          const diff = SnapshotManager.getSnapshotDiff(workdir, decodeURIComponent(snapDiffMatch[1]));
+          return this.sendJson(res, 200, { ok: true, diff: diff ?? '' });
+        }
+
+        const snapRestoreMatch = sub.match(/^snapshots\/([^/]+)\/restore$/);
+        if (snapRestoreMatch && method === 'POST') {
+          const orch = this.sessionManager.getSession(sessionId);
+          const workdir = orch ? orch.getWorkdir() : this.workdir;
+          const snapId = decodeURIComponent(snapRestoreMatch[1]);
+          const ok = SnapshotManager.restoreById(workdir, snapId);
+          if (ok) {
+            EventBus.emit(sessionId, 'system', { level: 'success', message: `Checkpoint restaurado (${snapId}).` });
+          }
+          return this.sendJson(res, ok ? 200 : 400, { ok, message: ok ? 'Checkpoint restaurado.' : 'No se pudo restaurar el checkpoint.' });
+        }
+
+        // Confirmación interactiva (modo seguro en Web UI)
+        if (sub === 'confirm' && method === 'POST') {
+          const body = await this.readBody(req);
+          const confirmId = String(body.confirmId || '').trim();
+          if (!confirmId) {
+            return this.sendJson(res, 400, { ok: false, error: 'confirmId requerido' });
+          }
+          const result = this.sessionManager.resolveConfirmation(sessionId, confirmId, Boolean(body.approved));
+          return this.sendJson(res, result.ok ? 200 : 404, result);
+        }
+
         // Interrupción
         if (sub === 'interrupt' && method === 'POST') {
           const result = await this.sessionManager.interrupt(sessionId);
@@ -595,7 +671,7 @@ export class WebServer {
         const entry = this.activeLogins.get(provider);
         if (entry) {
           this.activeLogins.delete(provider);
-          try { await entry.driver.close(); } catch {}
+          try { await entry.driver.close(); } catch { }
         }
         return this.sendJson(res, 200, { ok: true, message: 'Login cancelado.' });
       }

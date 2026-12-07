@@ -6,6 +6,5 @@ export declare class DeepSeekDriver extends BaseDriver {
     isStreaming(): Promise<boolean>;
     sendMessage(prompt: string, onChunk?: (chunk: string) => void): Promise<string>;
     private countResponses;
-    private waitForCompletion;
     private extractLatestResponse;
 }

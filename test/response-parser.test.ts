@@ -90,3 +90,23 @@ test('valida delegate_batch con tasks array', () => {
   assert.equal(noAgent.success, false);
   assert.match(noAgent.error ?? '', /agent/i);
 });
+
+test('valida edit_file obliga a path, oldText y newText', () => {
+  const ok = ResponseParser.parse(
+    JSON.stringify({
+      thought: 'editando',
+      action: { type: 'edit_file', path: 'src/a.ts', oldText: 'const x = 1;', newText: 'const x = 2;' },
+    })
+  );
+  assert.equal(ok.success, true);
+  assert.equal(ok.data?.action.type, 'edit_file');
+
+  const missingOld = ResponseParser.parse(
+    JSON.stringify({
+      thought: 'editando',
+      action: { type: 'edit_file', path: 'src/a.ts', newText: 'const x = 2;' },
+    })
+  );
+  assert.equal(missingOld.success, false);
+  assert.match(missingOld.error ?? '', /oldText/i);
+});

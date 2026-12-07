@@ -544,6 +544,7 @@ program
     .option('-p, --port <number>', 'Puerto del servidor web', '7898')
     .option('-w, --workdir <path>', 'Directorio de trabajo', process.cwd())
     .option('-f, --foreground', 'Ejecuta en primer plano bloqueando la terminal actual', false)
+    .option('--no-open', 'No abrir automáticamente el navegador')
     .action(async (actionArg, options) => {
     const action = (actionArg || '').toLowerCase().trim();
     const port = parseInt(options.port, 10);
@@ -551,6 +552,23 @@ program
         logger.error('Puerto inválido. Debe ser un número entre 1 y 65535.');
         process.exit(1);
     }
+    const openInBrowser = async (targetUrl) => {
+        try {
+            const { spawn } = await import('node:child_process');
+            if (process.platform === 'win32') {
+                spawn('cmd', ['/c', 'start', '', targetUrl], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+            }
+            else if (process.platform === 'darwin') {
+                spawn('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
+            }
+            else {
+                spawn('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
+            }
+        }
+        catch {
+            // ignorar si no hay entorno gráfico
+        }
+    };
     if (action === 'stop') {
         DaemonManager.stopWebDaemon();
         process.exit(0);
@@ -592,13 +610,18 @@ program
         process.on('SIGTERM', stop);
         return;
     }
-    // Por defecto (barhel web o barhel web start): Iniciar en segundo plano
+    // Por defecto (barhel web, barhel web start o barhel web open): Iniciar en segundo plano y abrir navegador
     const status = DaemonManager.startWebDaemon(port, options.workdir);
     if (status.running) {
-        console.log(pc.green(`\n✔ [SERVIDOR WEB INICIADO EN SEGUNDO PLANO] PID: ${status.pid}`));
-        console.log(pc.bold(pc.cyan(`  URL: http://localhost:${port}`)));
+        const actualPort = status.port || port;
+        const targetUrl = `http://localhost:${actualPort}`;
+        console.log(pc.green(`\n✔ [SERVIDOR WEB ACTIVO EN SEGUNDO PLANO] PID: ${status.pid}`));
+        console.log(pc.bold(pc.cyan(`  URL: ${targetUrl}`)));
         console.log(pc.dim(`  Logs: ${status.logPath}`));
         console.log(pc.dim(`  Para detenerlo: barhel web stop\n`));
+        if (options.open !== false || action === 'open') {
+            await openInBrowser(targetUrl);
+        }
     }
 });
 program.parse(process.argv);
