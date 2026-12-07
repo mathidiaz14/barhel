@@ -155,18 +155,45 @@ export class ResponseParser {
       });
     }
 
-    if (!res.action || typeof res.action !== 'object') {
-      return 'El campo "action" es obligatorio y debe ser un objeto.';
+    const hasActionsArray = Array.isArray(res.actions);
+    if (hasActionsArray) {
+      const list = res.actions as unknown[];
+      if (list.length === 0) {
+        return 'El campo "actions" no puede estar vacío; incluye al menos una acción.';
+      }
+      if (list.length > 10) {
+        return 'El campo "actions" admite como máximo 10 acciones por turno.';
+      }
+      for (let i = 0; i < list.length; i++) {
+        const err = this.validateSingleAction(list[i], `actions[${i}]`);
+        if (err) return err;
+      }
+      if (!res.action) {
+        res.action = list[0];
+      }
+      return null;
     }
 
-    const action = res.action as Record<string, unknown>;
+    if (!res.action || typeof res.action !== 'object') {
+      return 'El campo "action" (o "actions") es obligatorio y debe ser un objeto o array de acciones.';
+    }
+
+    return this.validateSingleAction(res.action, 'action');
+  }
+
+  private static validateSingleAction(rawAction: unknown, label: string): string | null {
+    if (!rawAction || typeof rawAction !== 'object') {
+      return `El campo "${label}" debe ser un objeto.`;
+    }
+
+    const action = rawAction as Record<string, unknown>;
 
     if (!action.type || typeof action.type !== 'string') {
-      return 'El campo "action.type" es obligatorio.';
+      return `El campo "${label}.type" es obligatorio.`;
     }
 
     if (!this.VALID_ACTIONS.includes(action.type as ActionType)) {
-      return `Tipo de acción "${action.type}" no reconocido. Valores permitidos: ${this.VALID_ACTIONS.join(', ')}`;
+      return `Tipo de acción "${action.type}" no reconocido en ${label}. Valores permitidos: ${this.VALID_ACTIONS.join(', ')}`;
     }
 
     // Validar campos requeridos según la acción

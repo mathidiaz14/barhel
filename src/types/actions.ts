@@ -69,6 +69,7 @@ export interface AgentResponse {
   thought: string;
   todos?: TodoItem[];
   action: ActionPayload;
+  actions?: ActionPayload[];
 }
 
 export interface ToolResult {

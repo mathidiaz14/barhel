@@ -21,6 +21,7 @@ export declare class ResponseParser {
      * Valida la estructura requerida del protocolo ReAct
      */
     private static validateSchema;
+    private static validateSingleAction;
     /**
      * Intenta reparar problemas comunes de formato JSON generados por LLMs
      */

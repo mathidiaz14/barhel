@@ -388,13 +388,22 @@ function renderWorker(payload) {
 }
 
 function renderFinish(payload) {
-  addEntry(`
-    <span style="font-size:18px;">🎉</span>
-    <div>
-      <div style="font-weight:700;">TAREA COMPLETADA</div>
-      <div style="font-size:12.5px;font-weight:400;margin-top:2px;">${escapeHtml(payload.summary || 'El agente ha finalizado todas las operaciones requeridas.')}</div>
+  const raw = payload.summary || 'El agente ha finalizado todas las operaciones requeridas.';
+  const entry = addEntry(`
+    <div class="assistant-header">
+      <span class="assistant-badge"><span class="assistant-dot"></span>Barhel</span>
+      <button class="btn-copy-code" title="Copiar respuesta">Copiar</button>
     </div>
+    <div class="md-content">${formatMarkdown(raw)}</div>
   `, 'finish');
+
+  const copyBtn = entry.querySelector('.btn-copy-code');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard.writeText(raw);
+      showToast('Respuesta copiada al portapapeles', 'success');
+    });
+  }
 }
 
 function renderConfirmRequest(sessionId, payload) {
@@ -1318,14 +1327,110 @@ function escapeHtml(str) {
 }
 
 function formatMarkdown(text) {
-  let esc = escapeHtml(text);
-  // Code blocks ```code```
-  esc = esc.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
-  // Inline code `code`
-  esc = esc.replace(/`([^`]+)`/g, '<code>$1</code>');
-  // Bold **text**
-  esc = esc.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  return esc;
+  if (!text) return '';
+  let src = String(text).replace(/\r\n/g, '\n').trim();
+
+  // Si el modelo juntó encabezados ━━━ ... ━━━ o bullets • en una sola línea, separarlos limpiamente
+  src = src.replace(/\s*(━{2,}\s*[^━\n]+?\s*━{2,})\s*/g, '\n\n$1\n');
+  src = src.replace(/([^\n])\s+•\s+/g, '$1\n• ');
+
+  // Extraer bloques de código ```lang ... ``` antes de procesar líneas
+  const codeBlocks = [];
+  src = src.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    const langTag = lang ? `<span class="md-code-lang">${escapeHtml(lang)}</span>` : '';
+    codeBlocks.push(`<div class="md-code-block">${langTag}<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre></div>`);
+    return `\n@@CODEBLOCK_${idx}@@\n`;
+  });
+
+  const formatInline = (s) => {
+    let out = escapeHtml(s);
+    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1<em>$2</em>');
+    out = out.replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    return out;
+  };
+
+  const lines = src.split('\n');
+  const html = [];
+  let listType = null; // 'ul' | 'ol'
+
+  const closeList = () => {
+    if (listType) {
+      html.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+
+    if (!line) {
+      closeList();
+      continue;
+    }
+
+    const cbMatch = line.match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (cbMatch) {
+      closeList();
+      html.push(codeBlocks[Number(cbMatch[1])]);
+      continue;
+    }
+
+    // Separadores tipo ━━━ TÍTULO ━━━
+    const decoHeading = line.match(/^━{2,}\s*(.+?)\s*━{2,}$/);
+    if (decoHeading) {
+      closeList();
+      html.push(`<h3 class="md-h3">${formatInline(decoHeading[1])}</h3>`);
+      continue;
+    }
+
+    // Encabezados Markdown # / ## / ###
+    const mdHeading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (mdHeading) {
+      closeList();
+      const level = mdHeading[1].length;
+      html.push(`<h${level + 1} class="md-h${level + 1}">${formatInline(mdHeading[2])}</h${level + 1}>`);
+      continue;
+    }
+
+    if (/^[-*_]{3,}$/.test(line)) {
+      closeList();
+      html.push('<hr class="md-hr" />');
+      continue;
+    }
+
+    // Listas con viñetas (-, *, •)
+    const ulMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    if (ulMatch) {
+      if (listType !== 'ul') {
+        closeList();
+        listType = 'ul';
+        html.push('<ul class="md-list">');
+      }
+      html.push(`<li>${formatInline(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    // Listas numeradas (1. / 1))
+    const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (olMatch) {
+      if (listType !== 'ol') {
+        closeList();
+        listType = 'ol';
+        html.push('<ol class="md-list">');
+      }
+      html.push(`<li>${formatInline(olMatch[1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    html.push(`<p class="md-p">${formatInline(line)}</p>`);
+  }
+
+  closeList();
+  return html.join('');
 }
 
 function truncate(str, n) {

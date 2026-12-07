@@ -110,3 +110,34 @@ test('valida edit_file obliga a path, oldText y newText', () => {
   assert.equal(missingOld.success, false);
   assert.match(missingOld.error ?? '', /oldText/i);
 });
+
+test('soporta actions[] en lote, normaliza action[0] y valida cada paso', () => {
+  const ok = ResponseParser.parse(
+    JSON.stringify({
+      thought: 'creando app en lote',
+      actions: [
+        { type: 'write_file', path: 'src/a.ts', content: 'export const a = 1;' },
+        { type: 'write_file', path: 'src/b.ts', content: 'export const b = 2;' },
+        { type: 'check' },
+      ],
+    })
+  );
+  assert.equal(ok.success, true);
+  assert.equal(ok.data?.actions?.length, 3);
+  assert.equal(ok.data?.action.path, 'src/a.ts');
+
+  const empty = ResponseParser.parse(JSON.stringify({ thought: 'vacio', actions: [] }));
+  assert.equal(empty.success, false);
+
+  const badItem = ResponseParser.parse(
+    JSON.stringify({
+      thought: 'lote invalido',
+      actions: [
+        { type: 'check' },
+        { type: 'write_file', path: 'src/c.ts' }, // falta content
+      ],
+    })
+  );
+  assert.equal(badItem.success, false);
+  assert.match(badItem.error ?? '', /content/i);
+});

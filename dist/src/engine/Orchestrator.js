@@ -501,21 +501,12 @@ export class Orchestrator {
                     logger.error(`Imposible obtener JSON estructurado tras autocorrección. Respuesta recibida:\n${responseRaw}`);
                     break;
                 }
-                const { thought, action } = parseResult.data;
+                const { thought } = parseResult.data;
+                const actionQueue = parseResult.data.actions && parseResult.data.actions.length > 0
+                    ? parseResult.data.actions
+                    : [parseResult.data.action];
                 currentTurnRecord.thought = thought;
-                currentTurnRecord.actionType = action.type;
-                currentTurnRecord.summary = action.summary;
                 currentTurnRecord.actions = currentTurnRecord.actions || [];
-                currentTurnRecord.actions.push({
-                    type: action.type,
-                    details: {
-                        path: action.path,
-                        command: action.command,
-                        agent: action.agent,
-                        prompt: action.prompt,
-                        summary: action.summary,
-                    },
-                });
                 // Mostrar razonamiento del modelo estilo Claude Code
                 TUI.renderThought(thought, thinkDurationMs);
                 // Si el modelo emitió un plan de tareas (todos), renderizarlo en pantalla y persistirlo
@@ -526,131 +517,199 @@ export class Orchestrator {
                     ProgressSupervisor.setTodos(this.currentTodos);
                     TUI.renderTodoList(this.currentTodos);
                 }
-                // Mostrar acción a ejecutar con diff coloreado si es modificación de código
-                if (action.type === 'write_file' && action.path) {
-                    const fullPath = path.resolve(this.toolEngine.getWorkdir(), action.path);
-                    const oldContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : null;
-                    TUI.renderDiff(action.path, oldContent, action.content || '');
-                }
-                else if (action.type === 'edit_file' && action.path && action.oldText) {
-                    const fullPath = path.resolve(this.toolEngine.getWorkdir(), action.path);
-                    const oldContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : null;
-                    if (oldContent !== null) {
-                        const usesCRLF = oldContent.includes('\r\n') && !action.oldText.includes('\r\n');
-                        const normOld = usesCRLF ? action.oldText.replace(/\n/g, '\r\n') : action.oldText;
-                        const normNew = usesCRLF ? (action.newText ?? '').replace(/\n/g, '\r\n') : (action.newText ?? '');
-                        const previewNew = oldContent.includes(normOld)
-                            ? oldContent.replace(normOld, normNew)
-                            : oldContent;
-                        TUI.renderDiff(action.path, oldContent, previewNew);
+                const isBatch = actionQueue.length > 1;
+                const batchObservations = [];
+                let finishedInBatch = false;
+                let singleNextPrompt = null;
+                for (let actIdx = 0; actIdx < actionQueue.length; actIdx++) {
+                    if (this.isShuttingDown || this.isInterrupted)
+                        break;
+                    const action = actionQueue[actIdx];
+                    currentTurnRecord.actionType = action.type;
+                    if (action.summary)
+                        currentTurnRecord.summary = action.summary;
+                    currentTurnRecord.actions.push({
+                        type: action.type,
+                        details: {
+                            path: action.path,
+                            command: action.command,
+                            agent: action.agent,
+                            prompt: action.prompt,
+                            summary: action.summary,
+                        },
+                    });
+                    // Mostrar acción a ejecutar con diff coloreado si es modificación de código
+                    if (action.type === 'write_file' && action.path) {
+                        const fullPath = path.resolve(this.toolEngine.getWorkdir(), action.path);
+                        const oldContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : null;
+                        TUI.renderDiff(action.path, oldContent, action.content || '');
+                    }
+                    else if (action.type === 'edit_file' && action.path && action.oldText) {
+                        const fullPath = path.resolve(this.toolEngine.getWorkdir(), action.path);
+                        const oldContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : null;
+                        if (oldContent !== null) {
+                            const usesCRLF = oldContent.includes('\r\n') && !action.oldText.includes('\r\n');
+                            const normOld = usesCRLF ? action.oldText.replace(/\n/g, '\r\n') : action.oldText;
+                            const normNew = usesCRLF ? (action.newText ?? '').replace(/\n/g, '\r\n') : (action.newText ?? '');
+                            const previewNew = oldContent.includes(normOld)
+                                ? oldContent.replace(normOld, normNew)
+                                : oldContent;
+                            TUI.renderDiff(action.path, oldContent, previewNew);
+                        }
+                        else {
+                            TUI.renderAction(action.type, { path: action.path });
+                        }
                     }
                     else {
-                        TUI.renderAction(action.type, { path: action.path });
+                        TUI.renderAction(action.type, {
+                            path: action.path,
+                            command: action.command,
+                            agent: action.agent,
+                            prompt: action.prompt,
+                            tasks: action.tasks,
+                            pattern: action.pattern,
+                            summary: action.summary,
+                        });
                     }
-                }
-                else {
-                    TUI.renderAction(action.type, {
-                        path: action.path,
-                        command: action.command,
-                        agent: action.agent,
-                        prompt: action.prompt,
-                        tasks: action.tasks,
-                        pattern: action.pattern,
-                        summary: action.summary,
-                    });
-                }
-                // Manejar finalización de la tarea
-                if (action.type === 'finish') {
-                    console.log(`\n${pc.green('✓')} ${pc.bold(pc.green('TAREA COMPLETADA:'))}\n${pc.white(action.summary || 'Fin del trabajo.')}\n`);
-                    EventBus.emit(this.getSessionId(), 'finish', { summary: action.summary || 'Fin del trabajo.' });
-                    if (this.autoCommit && (this.options.autonomous ?? false)) {
-                        await this.tryAutoCommit(action.summary);
+                    // Manejar finalización de la tarea
+                    if (action.type === 'finish') {
+                        console.log(`\n${pc.green('✓')} ${pc.bold(pc.green('TAREA COMPLETADA:'))}\n${pc.white(action.summary || 'Fin del trabajo.')}\n`);
+                        EventBus.emit(this.getSessionId(), 'finish', { summary: action.summary || 'Fin del trabajo.' });
+                        if (this.autoCommit && (this.options.autonomous ?? false)) {
+                            await this.tryAutoCommit(action.summary);
+                        }
+                        finishedInBatch = true;
+                        break;
                     }
-                    break;
-                }
-                // Manejar delegación a workers
-                if (action.type === 'delegate_task') {
-                    if (!action.agent || !action.prompt) {
-                        const validWorkers = this.activeWorkers.join(' | ') || 'chatgpt | gemini | claude';
-                        nextPrompt = `[OBSERVATION ERROR]: Para 'delegate_task' debes especificar 'agent' (${validWorkers}) y 'prompt'.`;
-                        continue;
-                    }
-                    const targetAgent = String(action.agent).toLowerCase();
-                    TUI.startThinking(targetAgent, `Consultando al worker [${targetAgent.toUpperCase()}]`);
-                    const workerStart = performance.now();
-                    try {
-                        const workerDriver = await this.getWorkerDriver(targetAgent);
-                        const workerResponse = await workerDriver.sendMessage(action.prompt);
-                        const workerDurationMs = Math.round(performance.now() - workerStart);
-                        TUI.stopThinking();
-                        // Renderizar tarjeta del Worker y almacenar análisis para inspección
-                        TUI.renderWorkerDelegation(targetAgent, action.prompt, workerResponse, workerDurationMs);
-                        nextPrompt = `[OBSERVATION DELEGATE_TASK (${targetAgent.toUpperCase()})]:\n${workerResponse}\n\nContinúa con tu razonamiento y el siguiente paso en formato JSON.`;
-                    }
-                    catch (workerErr) {
-                        TUI.stopThinking();
-                        const errMsg = workerErr instanceof Error ? workerErr.message : String(workerErr);
-                        logger.warn(`Worker ${targetAgent.toUpperCase()} no disponible (${errMsg})`);
-                        nextPrompt = `[OBSERVATION WARNING WORKER ${targetAgent.toUpperCase()}]: ${errMsg}\nEl worker no estuvo disponible. Resuelve la tarea con tus herramientas locales (read_file, write_file, run_command, check, eval_code).`;
-                    }
-                    continue;
-                }
-                // Manejar delegación paralela a múltiples workers
-                if (action.type === 'delegate_batch') {
-                    const tasks = (action.tasks ?? []);
-                    if (tasks.length === 0) {
-                        nextPrompt = `[OBSERVATION ERROR]: Para 'delegate_batch' debes especificar 'tasks' con al menos una tarea.`;
-                        continue;
-                    }
-                    const batchResults = [];
-                    await Promise.all(tasks.map(async (task) => {
-                        const target = String(task.agent).toLowerCase();
+                    // Manejar delegación a workers
+                    if (action.type === 'delegate_task') {
+                        if (!action.agent || !action.prompt) {
+                            const validWorkers = this.activeWorkers.join(' | ') || 'chatgpt | gemini | claude';
+                            const msg = `[OBSERVATION ERROR]: Para 'delegate_task' debes especificar 'agent' (${validWorkers}) y 'prompt'.`;
+                            if (isBatch) {
+                                batchObservations.push(`#${actIdx + 1} (${action.type}): ${msg}`);
+                                continue;
+                            }
+                            singleNextPrompt = msg;
+                            break;
+                        }
+                        const targetAgent = String(action.agent).toLowerCase();
+                        TUI.startThinking(targetAgent, `Consultando al worker [${targetAgent.toUpperCase()}]`);
                         const workerStart = performance.now();
                         try {
-                            const workerDriver = await this.getWorkerDriver(target);
-                            const workerResponse = await workerDriver.sendMessage(task.prompt);
-                            const ms = Math.round(performance.now() - workerStart);
-                            batchResults.push({ agent: target, ok: true, response: workerResponse, ms });
-                            TUI.renderWorkerDelegation(target, task.prompt, workerResponse, ms);
+                            const workerDriver = await this.getWorkerDriver(targetAgent);
+                            const workerResponse = await workerDriver.sendMessage(action.prompt);
+                            const workerDurationMs = Math.round(performance.now() - workerStart);
+                            TUI.stopThinking();
+                            TUI.renderWorkerDelegation(targetAgent, action.prompt, workerResponse, workerDurationMs);
+                            const msg = `[OBSERVATION DELEGATE_TASK (${targetAgent.toUpperCase()})]:\n${workerResponse}\n\nContinúa con tu razonamiento y el siguiente paso en formato JSON.`;
+                            if (isBatch) {
+                                batchObservations.push(`#${actIdx + 1} (delegate_task ${targetAgent}):\n${workerResponse}`);
+                                continue;
+                            }
+                            singleNextPrompt = msg;
                         }
-                        catch (batchErr) {
-                            const ms = Math.round(performance.now() - workerStart);
-                            const errMsg = batchErr instanceof Error ? batchErr.message : String(batchErr);
-                            batchResults.push({ agent: target, ok: false, error: errMsg, ms });
-                            logger.warn(`Worker ${target.toUpperCase()} no disponible (${errMsg})`);
+                        catch (workerErr) {
+                            TUI.stopThinking();
+                            const errMsg = workerErr instanceof Error ? workerErr.message : String(workerErr);
+                            logger.warn(`Worker ${targetAgent.toUpperCase()} no disponible (${errMsg})`);
+                            const msg = `[OBSERVATION WARNING WORKER ${targetAgent.toUpperCase()}]: ${errMsg}\nEl worker no estuvo disponible. Resuelve la tarea con tus herramientas locales (read_file, write_file, run_command, check, eval_code).`;
+                            if (isBatch) {
+                                batchObservations.push(`#${actIdx + 1} (delegate_task ${targetAgent} WARN): ${errMsg}`);
+                                continue;
+                            }
+                            singleNextPrompt = msg;
                         }
-                    }));
-                    const successful = batchResults.filter((r) => r.ok);
-                    const failed = batchResults.filter((r) => !r.ok);
-                    let observation = '';
-                    if (successful.length > 0) {
-                        observation += `[OBSERVATION DELEGATE_BATCH EXITOSOS]:\n` +
-                            successful.map((r) => `[WORKER ${r.agent.toUpperCase()}] (${r.ms}ms):\n${r.response}`).join('\n\n');
+                        continue;
                     }
-                    if (failed.length > 0) {
-                        observation += (observation ? '\n\n' : '') +
-                            `[OBSERVATION WORKERS NO DISPONIBLES]:\n` +
-                            failed.map((r) => `• ${r.agent.toUpperCase()}: ${r.error}`).join('\n') +
-                            `\nContinúa ejecutando la tarea con tus herramientas locales (write_file, run_command, eval_code, etc.).`;
+                    // Manejar delegación paralela a múltiples workers
+                    if (action.type === 'delegate_batch') {
+                        const tasks = (action.tasks ?? []);
+                        if (tasks.length === 0) {
+                            const msg = `[OBSERVATION ERROR]: Para 'delegate_batch' debes especificar 'tasks' con al menos una tarea.`;
+                            if (isBatch) {
+                                batchObservations.push(`#${actIdx + 1} (delegate_batch): ${msg}`);
+                                continue;
+                            }
+                            singleNextPrompt = msg;
+                            break;
+                        }
+                        const batchResults = [];
+                        await Promise.all(tasks.map(async (task) => {
+                            const target = String(task.agent).toLowerCase();
+                            const workerStart = performance.now();
+                            try {
+                                const workerDriver = await this.getWorkerDriver(target);
+                                const workerResponse = await workerDriver.sendMessage(task.prompt);
+                                const ms = Math.round(performance.now() - workerStart);
+                                batchResults.push({ agent: target, ok: true, response: workerResponse, ms });
+                                TUI.renderWorkerDelegation(target, task.prompt, workerResponse, ms);
+                            }
+                            catch (batchErr) {
+                                const ms = Math.round(performance.now() - workerStart);
+                                const errMsg = batchErr instanceof Error ? batchErr.message : String(batchErr);
+                                batchResults.push({ agent: target, ok: false, error: errMsg, ms });
+                                logger.warn(`Worker ${target.toUpperCase()} no disponible (${errMsg})`);
+                            }
+                        }));
+                        const successful = batchResults.filter((r) => r.ok);
+                        const failed = batchResults.filter((r) => !r.ok);
+                        let observation = '';
+                        if (successful.length > 0) {
+                            observation += `[OBSERVATION DELEGATE_BATCH EXITOSOS]:\n` +
+                                successful.map((r) => `[WORKER ${r.agent.toUpperCase()}] (${r.ms}ms):\n${r.response}`).join('\n\n');
+                        }
+                        if (failed.length > 0) {
+                            observation += (observation ? '\n\n' : '') +
+                                `[OBSERVATION WORKERS NO DISPONIBLES]:\n` +
+                                failed.map((r) => `• ${r.agent.toUpperCase()}: ${r.error}`).join('\n') +
+                                `\nContinúa ejecutando la tarea con tus herramientas locales (write_file, run_command, eval_code, etc.).`;
+                        }
+                        const msg = observation || `[OBSERVATION]: No se recibieron respuestas de los workers. Continúa con tus herramientas locales.`;
+                        if (isBatch) {
+                            batchObservations.push(`#${actIdx + 1} (delegate_batch):\n${msg}`);
+                            continue;
+                        }
+                        singleNextPrompt = msg;
+                        continue;
                     }
-                    nextPrompt = observation || `[OBSERVATION]: No se recibieron respuestas de los workers. Continúa con tus herramientas locales.`;
-                    continue;
+                    // Ejecutar herramientas locales del sistema
+                    const toolResult = await this.toolEngine.execute(action);
+                    TUI.renderToolResult(action.type, toolResult.success, toolResult.output);
+                    if (toolResult.isFinish) {
+                        logger.success(toolResult.output);
+                        finishedInBatch = true;
+                        break;
+                    }
+                    if (isBatch) {
+                        const targetDesc = action.path || action.command || action.pattern || action.tool || '';
+                        const statusTag = toolResult.success ? 'OK' : 'FAILED';
+                        batchObservations.push(`#${actIdx + 1} [${action.type}${targetDesc ? ` ${targetDesc}` : ''} → ${statusTag}]:\n${toolResult.output || toolResult.error || ''}`);
+                        if (!toolResult.success) {
+                            batchObservations.push(`(Lote detenido en acción ${actIdx + 1}/${actionQueue.length} por error; las acciones restantes no se ejecutaron).`);
+                            break;
+                        }
+                    }
+                    else {
+                        if (toolResult.success) {
+                            const boundedOut = this.truncateObservation(toolResult.output);
+                            singleNextPrompt = `[OBSERVATION RESULT]:\n${boundedOut}\n\nAnaliza la salida anterior, razona tu siguiente movimiento y responde en formato JSON.`;
+                        }
+                        else {
+                            const boundedErr = this.truncateObservation(toolResult.output || toolResult.error || 'Error desconocido');
+                            singleNextPrompt = `[OBSERVATION FAILED]:\n${boundedErr}\n\nAnaliza la causa del error, ajusta tu plan y responde en formato JSON.`;
+                        }
+                    }
                 }
-                // Ejecutar herramientas locales del sistema
-                const toolResult = await this.toolEngine.execute(action);
-                TUI.renderToolResult(action.type, toolResult.success, toolResult.output);
-                if (toolResult.isFinish) {
-                    logger.success(toolResult.output);
+                if (finishedInBatch) {
                     break;
                 }
-                // Preparar la observación para la siguiente iteración (truncada para no saturar el input web)
-                if (toolResult.success) {
-                    const boundedOut = this.truncateObservation(toolResult.output);
-                    nextPrompt = `[OBSERVATION RESULT]:\n${boundedOut}\n\nAnaliza la salida anterior, razona tu siguiente movimiento y responde en formato JSON.`;
+                if (isBatch) {
+                    const combined = this.truncateObservation(batchObservations.join('\n\n'));
+                    nextPrompt = `[OBSERVATION BATCH (${actionQueue.length} acciones)]:\n${combined}\n\nAnaliza los resultados del lote, razona tu siguiente paso y responde en formato JSON.`;
                 }
-                else {
-                    const boundedErr = this.truncateObservation(toolResult.output || toolResult.error || 'Error desconocido');
-                    nextPrompt = `[OBSERVATION FAILED]:\n${boundedErr}\n\nAnaliza la causa del error, ajusta tu plan y responde en formato JSON.`;
+                else if (singleNextPrompt) {
+                    nextPrompt = singleNextPrompt;
                 }
                 if (iteration - iteratorState.fallbackRetries >= maxIterations) {
                     logger.warn(`Se alcanzó el límite de pasos ReAct (${maxIterations}).`);
@@ -992,6 +1051,7 @@ DELEGACIÓN AUTÓNOMA INTELIGENTE:
   • Gemini: Búsqueda rápida de contexto y análisis de múltiples dependencias.
 
 Consejos:
+- ACCIONES EN LOTE (MUCHO MÁS RÁPIDO): En lugar de un solo objeto "action", puedes devolver "actions": [ { ... }, { ... } ] (hasta 10 acciones por turno) para leer varios archivos, crear múltiples archivos de un proyecto nuevo o editar código + ejecutar "check"/"run_command" en un solo turno. Si una acción falla, el lote se detiene ahí para que veas el error.
 - Usa "codegraph" primero para entender la arquitectura del proyecto en 1 paso antes de leer archivos.
 - Usa grep/glob para encontrar código antes de leer archivos grandes.
 - Ejecuta "check" tras escribir código para validar tipos/lint.
@@ -1011,7 +1071,7 @@ Comienza analizando el proyecto y decidiendo la primera acción en JSON.`;
 "${userGoal}"
 ${mentionBlock}${planNote}${todosPrompt}
 Continúa en este mismo contexto del workspace (${this.toolEngine.getWorkdir()}).
-Recuerda responder ESTRICTAMENTE en formato JSON con tu "thought", tu lista "todos" actualizada y tu "action" (read_file, edit_file, write_file, run_command, list_directory, grep, glob, check, eval_code, auto_test, delegate_task, delegate_batch, finish).
+Recuerda responder ESTRICTAMENTE en formato JSON con tu "thought", tu lista "todos" actualizada y tu "action" (o "actions": [...] para ejecutar varias acciones en lote en un solo turno).
 Prefiere "edit_file" sobre "write_file" para modificar archivos existentes. Aborda la siguiente tarea pendiente en orden secuencial sin saltarte pasos.`;
     }
 }
