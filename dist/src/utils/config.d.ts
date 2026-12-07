@@ -24,6 +24,11 @@ export interface BarhelConfig {
         model?: string;
         apiKey?: string;
     };
+    openrouterApiKey?: string;
+    openrouterModel?: string;
+    freellmapiBaseUrl?: string;
+    freellmapiApiKey?: string;
+    freellmapiModel?: string;
 }
 export declare class ConfigManager {
     private static ensureDir;

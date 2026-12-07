@@ -9,5 +9,7 @@ export var ProviderType;
     ProviderType["PERPLEXITY"] = "perplexity";
     ProviderType["OLLAMA"] = "ollama";
     ProviderType["API"] = "api";
+    ProviderType["OPENROUTER"] = "openrouter";
+    ProviderType["FREELLMAPI"] = "freellmapi";
 })(ProviderType || (ProviderType = {}));
 //# sourceMappingURL=providers.js.map

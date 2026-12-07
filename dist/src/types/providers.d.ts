@@ -7,7 +7,9 @@ export declare enum ProviderType {
     MISTRAL = "mistral",
     PERPLEXITY = "perplexity",
     OLLAMA = "ollama",
-    API = "api"
+    API = "api",
+    OPENROUTER = "openrouter",
+    FREELLMAPI = "freellmapi"
 }
 export interface ProviderSelectors {
     inputPrompt: string[];

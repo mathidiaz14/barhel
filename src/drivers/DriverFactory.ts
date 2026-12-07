@@ -7,6 +7,8 @@ import { QwenDriver, QWEN_CONFIG } from './QwenDriver.js';
 import { MistralDriver, MISTRAL_CONFIG } from './MistralDriver.js';
 import { PerplexityDriver, PERPLEXITY_CONFIG } from './PerplexityDriver.js';
 import { OpenAICompatibleDriver, OLLAMA_CONFIG, API_CONFIG } from './OpenAICompatibleDriver.js';
+import { OpenRouterDriver, OPENROUTER_CONFIG } from './OpenRouterDriver.js';
+import { FreeLLMAPIDriver, FREELLMAPI_CONFIG } from './FreeLLMAPIDriver.js';
 import { ProviderConfig, ProviderType } from '../types/providers.js';
 
 export interface ProviderMeta {
@@ -19,6 +21,22 @@ export interface ProviderMeta {
 }
 
 export const AVAILABLE_PROVIDERS: Record<string, ProviderMeta> = {
+  [ProviderType.FREELLMAPI]: {
+    id: ProviderType.FREELLMAPI,
+    name: 'FreeLLMAPI (Self-Hosted / Gateway Gratuito)',
+    url: 'https://github.com/tashfeenahmed/freellmapi',
+    description: 'Gateway OpenAI-compatible local con auto-failover y agregador de APIs gratuitas.',
+    config: FREELLMAPI_CONFIG,
+    createDriver: () => new FreeLLMAPIDriver(),
+  },
+  [ProviderType.OPENROUTER]: {
+    id: ProviderType.OPENROUTER,
+    name: 'OpenRouter (Modelos Gratuitos / API)',
+    url: 'https://openrouter.ai',
+    description: 'Acceso directo a DeepSeek R1, Llama 3.3 70B, Qwen 2.5 Coder y Gemini gratis sin Playwright.',
+    config: OPENROUTER_CONFIG,
+    createDriver: () => new OpenRouterDriver(),
+  },
   [ProviderType.DEEPSEEK]: {
     id: ProviderType.DEEPSEEK,
     name: 'DeepSeek Chat (V3 / R1)',

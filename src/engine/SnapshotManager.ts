@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { logger } from '../utils/logger.js';
-import { gitStatus, gitDiff } from '../utils/git.js';
 
 export interface SnapshotMeta {
   id: string;
@@ -24,15 +23,27 @@ export class SnapshotManager {
 
   public static async takeSnapshot(workdir: string, sessionId: string, prompt = ''): Promise<SnapshotMeta | null> {
     try {
-      const status = await gitStatus(workdir);
-      const isClean = !status || status.includes('nothing to commit, working tree clean');
+      if (!fs.existsSync(path.join(workdir, '.git'))) {
+        return null;
+      }
+
       const timestamp = new Date().toISOString();
       const safeTs = timestamp.replace(/[:.]/g, '-');
       const snapId = `${sessionId}-${safeTs}`;
       const snapsDir = this.getSnapshotsDir(workdir);
       const snapDir = path.join(snapsDir, snapId);
 
-      const diff = isClean ? '' : await gitDiff(workdir);
+      let diff = '';
+      try {
+        diff = execFileSync('git', ['--no-pager', 'diff', '--binary', 'HEAD'], {
+          cwd: workdir,
+          encoding: 'utf-8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+      } catch {
+        diff = '';
+      }
+
       const filesChanged = diff
         .split('\n')
         .filter((l) => l.startsWith('+++ b/'))
@@ -41,7 +52,8 @@ export class SnapshotManager {
       fs.mkdirSync(snapDir, { recursive: true });
       const hasPatch = diff.trim().length > 0;
       if (hasPatch) {
-        fs.writeFileSync(path.join(snapDir, 'changes.patch'), diff, 'utf-8');
+        const patchContent = diff.endsWith('\n') ? diff : `${diff}\n`;
+        fs.writeFileSync(path.join(snapDir, 'changes.patch'), patchContent, 'utf-8');
       }
 
       const meta: SnapshotMeta = {
@@ -128,7 +140,7 @@ export class SnapshotManager {
 
       const patchPath = path.join(snapDir, 'changes.patch');
       if (fs.existsSync(patchPath)) {
-        execFileSync('git', ['apply', '--whitespace=nowarn', patchPath], {
+        execFileSync('git', ['apply', '--ignore-whitespace', '--whitespace=nowarn', patchPath], {
           cwd: workdir,
           stdio: 'ignore',
         });

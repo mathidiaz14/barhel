@@ -8,6 +8,8 @@ export enum ProviderType {
   PERPLEXITY = 'perplexity',
   OLLAMA = 'ollama',
   API = 'api',
+  OPENROUTER = 'openrouter',
+  FREELLMAPI = 'freellmapi',
 }
 
 export interface ProviderSelectors {
