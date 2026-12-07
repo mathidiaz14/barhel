@@ -56,6 +56,7 @@ type SessionSnapshot = {
     chatUrl?: string;
     summary?: string;
     finishedLast: boolean;
+    liveEvents: BusMessage[];
 };
 /**
  * Bus de eventos global con namespace por sessionId.

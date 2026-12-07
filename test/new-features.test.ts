@@ -11,6 +11,9 @@ import { SnapshotManager } from '../src/engine/SnapshotManager.js';
 import { OpenAICompatibleDriver, OLLAMA_CONFIG } from '../src/drivers/OpenAICompatibleDriver.js';
 import { McpClientManager } from '../src/mcp/McpClientManager.js';
 import { ResponseParser } from '../src/engine/ResponseParser.js';
+import { TelegramAssistant } from '../src/daemon/TelegramAssistant.js';
+import { SessionManager } from '../src/web/SessionManager.js';
+import { EventBus } from '../src/web/EventBus.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -177,4 +180,45 @@ test('Hito 5: McpClientManager conecta por stdio JSON-RPC, lista y ejecuta tools
   } finally {
     fs.rmSync(wd, { recursive: true, force: true });
   }
+});
+
+test('TelegramAssistant genera snapshot vivo y extrae acciones de control', () => {
+  const sm = new SessionManager();
+  const assistant = new TelegramAssistant(sm);
+
+  const snap = assistant.buildLiveContextSnapshot();
+  assert.match(snap, /ESTADO EN VIVO DE BARHEL/);
+  assert.match(snap, /PROGRESO GLOBAL:/);
+  assert.match(snap, /SESIONES ACTIVAS EN MEMORIA:/);
+
+  const parsed = assistant.extractControlAction(
+    'Claro, ya le mando a correr los tests a esa sesión.\n[[BARHEL_ACTION:{"type":"send_to_session","sessionId":"abc123","prompt":"corre npm test"}]]'
+  );
+  assert.equal(parsed.cleanReply, 'Claro, ya le mando a correr los tests a esa sesión.');
+  assert.equal(parsed.action?.type, 'send_to_session');
+  assert.equal(parsed.action?.sessionId, 'abc123');
+  assert.equal(parsed.action?.prompt, 'corre npm test');
+});
+
+test('EventBus guarda liveEvents durante el turno activo y los limpia al terminar', () => {
+  const sid = 'live-test-session';
+  EventBus.register(sid, { message: 'Demo' });
+  EventBus.emit(sid, 'turn_start', { message: 'hola' });
+  EventBus.emit(sid, 'thought', { thought: 'analizando...' });
+  EventBus.emit(sid, 'stream', { chars: 10, preview: 'paso 1' });
+  EventBus.emit(sid, 'stream', { chars: 25, preview: 'paso 2' });
+  EventBus.emit(sid, 'action', { type: 'read_file', details: { path: 'a.ts' } });
+
+  const mid = EventBus.getSnapshot(sid);
+  assert.ok(mid);
+  assert.equal(mid!.turnRunning, true);
+  // turn_start + thought + 1 stream (reemplazado) + action = 4 eventos
+  assert.equal(mid!.liveEvents.length, 4);
+  assert.equal(mid!.liveEvents[2].payload.preview, 'paso 2');
+
+  EventBus.emit(sid, 'turn_end', { summary: 'hecho' });
+  const end = EventBus.getSnapshot(sid);
+  assert.equal(end!.turnRunning, false);
+  assert.equal(end!.liveEvents.length, 0);
+  EventBus.clear(sid);
 });

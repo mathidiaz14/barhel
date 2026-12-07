@@ -2,6 +2,7 @@ export declare class WebServer {
     private server;
     private wss;
     private sessionManager;
+    private telegramAssistant;
     private activeLogins;
     private port;
     private workdir;

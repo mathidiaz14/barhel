@@ -81,6 +81,7 @@ type SessionSnapshot = {
   chatUrl?: string;
   summary?: string;
   finishedLast: boolean;
+  liveEvents: BusMessage[];
 };
 
 /**
@@ -102,7 +103,7 @@ export class EventBus {
 
   public static emit(sessionId: string, type: BusEventType, payload: BusEventPayload = {}): void {
     const msg: BusMessage = { sessionId, type, payload, ts: new Date().toISOString() };
-    this.updateSnapshot(sessionId, type, payload);
+    this.updateSnapshot(sessionId, type, payload, msg);
     for (const listener of this.listeners) {
       try {
         listener(msg);
@@ -127,6 +128,7 @@ export class EventBus {
         thinking: meta.thinking ?? true,
         workdir: '',
         finishedLast: false,
+        liveEvents: [],
       });
     }
     this.emit(sessionId, 'session_meta', meta);
@@ -148,7 +150,7 @@ export class EventBus {
     this.sessions.delete(sessionId);
   }
 
-  private static updateSnapshot(sessionId: string, type: BusEventType, payload: BusEventPayload): void {
+  private static updateSnapshot(sessionId: string, type: BusEventType, payload: BusEventPayload, msg: BusMessage): void {
     const snap = this.sessions.get(sessionId);
     if (!snap) return;
 
@@ -161,12 +163,48 @@ export class EventBus {
         break;
       case 'turn_start':
         snap.turnRunning = true;
+        snap.liveEvents = [msg];
+        break;
+      case 'stream':
+        if (snap.turnRunning) {
+          const lastIdx = snap.liveEvents.length - 1;
+          if (lastIdx >= 0 && snap.liveEvents[lastIdx].type === 'stream') {
+            snap.liveEvents[lastIdx] = msg;
+          } else {
+            snap.liveEvents.push(msg);
+          }
+        }
+        break;
+      case 'thought':
+      case 'action':
+      case 'tool_result':
+      case 'diff':
+      case 'worker':
+      case 'system':
+      case 'error':
+      case 'confirm_request':
+      case 'confirm_resolved':
+        if (snap.turnRunning) {
+          snap.liveEvents.push(msg);
+          if (snap.liveEvents.length > 150) {
+            snap.liveEvents = snap.liveEvents.slice(-150);
+          }
+        }
+        break;
+      case 'clear':
+        snap.liveEvents = [];
         break;
       case 'turn_end':
       case 'finish':
       case 'interrupt':
-        snap.turnRunning = false;
-        if (type === 'finish') snap.finishedLast = true;
+        if (type === 'finish') {
+          snap.finishedLast = true;
+          if (snap.turnRunning) snap.liveEvents.push(msg);
+        }
+        if (type === 'turn_end' || type === 'interrupt') {
+          snap.turnRunning = false;
+          snap.liveEvents = [];
+        }
         if (type === 'interrupt') snap.finishedLast = false;
         break;
       case 'session_meta':

@@ -613,6 +613,7 @@ code {
   width: 100%;
   max-width: 800px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .scroll-bottom-btn {
@@ -1587,14 +1588,90 @@ code {
 }
 
 /* Grids & Cards */
-.sessions-list,
+.sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.sessions-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sessions-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+}
+
+.sessions-grid,
 .skills-grid,
 .workers-grid,
 .auth-grid,
 .doctor-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 10px;
+}
+
+.sc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sc-head .sc-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sc-status {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.sc-status.running {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.sc-status.current {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sc-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.sc-id {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .session-card,
@@ -1742,24 +1819,101 @@ code {
 }
 
 .settings-form-box {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.settings-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 18px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  max-width: 560px;
+}
+
+.settings-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-card-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.settings-card-link {
+  font-size: 11.5px;
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.settings-card-link:hover {
+  text-decoration: underline;
+}
+
+.settings-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.settings-workers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.settings-check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.settings-check-item:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.settings-check-item input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
 .settings-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .settings-field label {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -1767,6 +1921,7 @@ code {
 .settings-field select,
 .settings-field input[type="number"],
 .settings-field input[type="text"],
+.settings-field input[type="password"],
 .generic-input {
   width: 100%;
   padding: 8px 10px;
@@ -1777,6 +1932,25 @@ code {
   font-family: var(--font-sans);
   font-size: 13px;
   outline: none;
+}
+
+.settings-field input.mono-input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.settings-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+@media (max-width: 720px) {
+  .settings-row-2 {
+    grid-template-columns: 1fr;
+  }
 }
 
 .settings-field select:focus,

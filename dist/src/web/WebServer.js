@@ -18,6 +18,7 @@ import { PromptLibrary } from '../utils/PromptLibrary.js';
 import { MentionResolver } from '../utils/MentionResolver.js';
 import { SnapshotManager } from '../engine/SnapshotManager.js';
 import { ProjectRules } from '../utils/ProjectRules.js';
+import { TelegramAssistant } from '../daemon/TelegramAssistant.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = path.join(__dirname, 'public');
 const MIME = {
@@ -34,6 +35,7 @@ export class WebServer {
     server;
     wss;
     sessionManager = new SessionManager();
+    telegramAssistant = new TelegramAssistant(this.sessionManager);
     activeLogins = new Map();
     port;
     workdir;
@@ -72,11 +74,14 @@ export class WebServer {
             });
         });
         logger.success(`Barhel Web escuchando en http://localhost:${this.port}`);
+        // Iniciar automáticamente el bot de Telegram si está configurado y habilitado
+        void this.telegramAssistant.startFromConfig().catch(() => { });
     }
     getPort() {
         return this.port;
     }
     async stop() {
+        await this.telegramAssistant.stop();
         await this.sessionManager.shutdownAll();
         // Cerrar logins pendientes
         for (const [, entry] of this.activeLogins.entries()) {
@@ -190,6 +195,39 @@ export class WebServer {
             // Auth status
             if (pathname === '/api/auth-status' && method === 'GET') {
                 return this.sendJson(res, 200, { status: listSessionsStatus() });
+            }
+            // Telegram Assistant (bot único conversacional)
+            if (pathname === '/api/telegram/status' && method === 'GET') {
+                return this.sendJson(res, 200, { ok: true, status: this.telegramAssistant.getStatus() });
+            }
+            if (pathname === '/api/telegram/config' && method === 'POST') {
+                const body = await this.readBody(req);
+                const existing = ConfigManager.loadConfig() || { leader: 'deepseek', workers: [] };
+                const updated = {
+                    ...existing,
+                    telegramToken: body.telegramToken !== undefined ? String(body.telegramToken).trim() || undefined : existing.telegramToken,
+                    telegramChatId: body.telegramChatId !== undefined ? String(body.telegramChatId).trim() || undefined : existing.telegramChatId,
+                    telegramProvider: body.telegramProvider !== undefined ? String(body.telegramProvider).trim() || undefined : existing.telegramProvider,
+                    telegramEnabled: body.telegramEnabled !== undefined ? Boolean(body.telegramEnabled) : (existing.telegramEnabled ?? true),
+                };
+                ConfigManager.saveConfig(updated);
+                await this.telegramAssistant.stop();
+                if (updated.telegramToken && updated.telegramEnabled !== false) {
+                    await this.telegramAssistant.startFromConfig();
+                }
+                return this.sendJson(res, 200, { ok: true, status: this.telegramAssistant.getStatus() });
+            }
+            if (pathname === '/api/telegram/stop' && method === 'POST') {
+                const existing = ConfigManager.loadConfig() || { leader: 'deepseek', workers: [] };
+                existing.telegramEnabled = false;
+                ConfigManager.saveConfig(existing);
+                await this.telegramAssistant.stop();
+                return this.sendJson(res, 200, { ok: true, status: this.telegramAssistant.getStatus() });
+            }
+            if (pathname === '/api/telegram/test' && method === 'POST') {
+                const body = await this.readBody(req);
+                const resTest = await this.telegramAssistant.sendTestMessage(body.chatId);
+                return this.sendJson(res, resTest.ok ? 200 : 400, resTest);
             }
             // Config
             if (pathname === '/api/config' && method === 'GET') {

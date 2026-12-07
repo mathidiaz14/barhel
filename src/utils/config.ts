@@ -21,9 +21,12 @@ export interface BarhelConfig {
   fallbackOrder?: string[];
   autoSummarize?: boolean;
   autoCommit?: boolean;
+  desktopNotifications?: boolean;
   checkCommands?: string[];
   telegramToken?: string;
   telegramChatId?: string;
+  telegramProvider?: string;
+  telegramEnabled?: boolean;
   allowedChatIds?: number[];
   ollama?: {
     baseUrl?: string;

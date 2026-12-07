@@ -77,9 +77,36 @@ async function api(path, opts = {}) {
 }
 
 // ─────── Navigation & Views ───────
-function switchView(view) {
+const VIEW_ROUTES = ['sessions', 'skills', 'workers', 'doctor', 'auth', 'settings'];
+
+function getRouteFromUrl() {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const chatMatch = path.match(/^\/chat\/([^/?#]+)$/);
+  if (chatMatch) {
+    return { view: 'chat', sessionId: decodeURIComponent(chatMatch[1]) };
+  }
+  const slug = path.replace(/^\/+/, '');
+  if (VIEW_ROUTES.includes(slug)) {
+    return { view: slug, sessionId: null };
+  }
+  return { view: 'chat', sessionId: null };
+}
+
+function switchView(view, updateUrl = true) {
   $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  if (updateUrl) {
+    try {
+      const target = view === 'chat'
+        ? (state.currentSessionId ? `/chat/${encodeURIComponent(state.currentSessionId)}` : '/')
+        : `/${view}`;
+      if (window.location.pathname !== target) {
+        window.history.pushState({ view, sessionId: state.currentSessionId }, '', target);
+      }
+    } catch {
+      // ignorar
+    }
+  }
   if (view === 'sessions') loadSessions();
   if (view === 'skills') loadSkills();
   if (view === 'doctor') loadDoctor();
@@ -125,8 +152,74 @@ function setConnStatus(text, cls) {
   }
 }
 
+function isDesktopNotifyEnabled() {
+  try {
+    return localStorage.getItem('barhel_desktop_notify') === '1';
+  } catch {
+    return false;
+  }
+}
+
+async function setDesktopNotifyEnabled(enabled, persistServer = true) {
+  if (enabled && 'Notification' in window) {
+    if (Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        showToast('Permiso de notificaciones denegado por el navegador', 'warn');
+        enabled = false;
+      }
+    } else if (Notification.permission === 'denied') {
+      showToast('Las notificaciones están bloqueadas en la configuración del navegador', 'warn');
+      enabled = false;
+    }
+  }
+  try {
+    localStorage.setItem('barhel_desktop_notify', enabled ? '1' : '0');
+  } catch { }
+
+  const btn = $('#btn-toggle-notify');
+  if (btn) {
+    btn.classList.toggle('active', enabled);
+    btn.title = enabled ? 'Notificaciones de escritorio: ACTIVADAS' : 'Notificaciones de escritorio: DESACTIVADAS';
+  }
+
+  if (persistServer) {
+    await api('/api/config', { method: 'POST', body: { desktopNotifications: enabled } });
+  }
+  return enabled;
+}
+
+function fireBrowserNotification(title, body, sessionId) {
+  if (!isDesktopNotifyEnabled()) return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const cleanBody = String(body || '').replace(/\s+/g, ' ').slice(0, 180);
+    const n = new Notification(title, { body: cleanBody, tag: `barhel-${sessionId || 'global'}` });
+    n.onclick = () => {
+      window.focus();
+      if (sessionId) {
+        switchView('chat', false);
+        void openSessionById(sessionId, true);
+      }
+      n.close();
+    };
+  } catch {
+    // ignorar
+  }
+}
+
 function handleEvent(msg) {
   if (!msg.sessionId) return;
+
+  // Disparar notificación de escritorio para cualquier sesión (incluso si estás en otra pestaña)
+  if (msg.type === 'finish') {
+    fireBrowserNotification('Barhel · Tarea completada', msg.payload?.summary || 'El agente finalizó la tarea.', msg.sessionId);
+  } else if (msg.type === 'confirm_request') {
+    fireBrowserNotification('Barhel · Confirmación requerida', msg.payload?.message || 'El agente espera tu aprobación.', msg.sessionId);
+  } else if (msg.type === 'error') {
+    fireBrowserNotification('Barhel · Error en sesión', msg.payload?.message || 'Ocurrió un error.', msg.sessionId);
+  }
+
   if (state.currentSessionId && msg.sessionId !== state.currentSessionId) return;
 
   const { type, payload } = msg;
@@ -151,6 +244,7 @@ function handleEvent(msg) {
       renderUserTurn(payload.message || payload.summary || '');
       break;
     case 'turn_end':
+      $('#current-stream-bubble')?.remove();
       setRunning(false);
       refreshSessionMeta();
       break;
@@ -210,12 +304,20 @@ function renderUserTurn(prompt) {
 }
 
 function renderSystem(level, message) {
+  if (!message || !String(message).trim()) return;
   const icon = level === 'error' ? '✖' : (level === 'warn' ? '⚠' : (level === 'success' ? '✔' : 'ℹ'));
   addEntry(`<span>${icon} ${escapeHtml(message)}</span>`, `system ${level}`);
 }
 
 function renderThinkingState(payload) {
-  // Estado compacto
+  const model = payload.modelName || state.leader || 'Barhel';
+  const desc = payload.message || 'Pensando…';
+  let streamEl = $('#current-stream-bubble');
+  if (!streamEl) {
+    streamEl = addEntry('', 'stream-bubble');
+    streamEl.id = 'current-stream-bubble';
+  }
+  streamEl.innerHTML = `<span class="status-dot" style="display:inline-block;margin-right:8px;background:var(--accent);"></span><strong>${escapeHtml(model)}</strong> <span style="color:var(--text-muted)">${escapeHtml(desc)}</span>`;
 }
 
 let lastStreamText = '';
@@ -388,12 +490,13 @@ function renderWorker(payload) {
 }
 
 function renderFinish(payload) {
+  $('#current-stream-bubble')?.remove();
   const raw = payload.summary || 'El agente ha finalizado todas las operaciones requeridas.';
   const entry = addEntry(`
-    <div class="assistant-header">
+    < div class= "assistant-header" >
       <span class="assistant-badge"><span class="assistant-dot"></span>Barhel</span>
       <button class="btn-copy-code" title="Copiar respuesta">Copiar</button>
-    </div>
+    </div >
     <div class="md-content">${formatMarkdown(raw)}</div>
   `, 'finish');
 
@@ -410,35 +513,36 @@ function renderConfirmRequest(sessionId, payload) {
   const confirmId = payload.confirmId;
   if (!confirmId) return;
   const title = payload.action === 'run_command'
-    ? `¿Ejecutar comando: ${payload.command || ''}?`
+    ? `¿Ejecutar comando: ${payload.command || ''} ? `
     : (payload.action === 'edit_file'
-      ? `¿Aplicar edición en ${payload.path || ''}?`
-      : `¿Escribir archivo ${payload.path || ''}?`);
+      ? `¿Aplicar edición en ${payload.path || ''} ? `
+      : `¿Escribir archivo ${payload.path || ''} ? `);
 
   const diffHtml = payload.diff
-    ? `<pre style="margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;">${escapeHtml(payload.diff)}</pre>`
+    ? `< pre style = "margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;" > ${escapeHtml(payload.diff)
+    }</pre > `
     : '';
 
   const entry = addEntry(`
-    <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+  < div style = "display:flex;flex-direction:column;gap:8px;width:100%;" >
       <div style="font-weight:700;color:var(--yellow);">⚠ Confirmación requerida</div>
       <div style="font-size:13px;">${escapeHtml(title)}</div>
       ${diffHtml}
-      <div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
-        <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
-        <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
-      </div>
-    </div>
+<div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
+  <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
+  <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
+</div>
+    </div >
   `, 'system warn');
   entry.dataset.confirmId = confirmId;
 
   const sendDecision = async (approved) => {
     const actionsEl = entry.querySelector('.confirm-actions');
     if (actionsEl) {
-      actionsEl.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">${approved ? '✓ Aprobado' : '✖ Rechazado'}</span>`;
+      actionsEl.innerHTML = `< span style = "font-size:12px;color:var(--text-muted);" > ${approved ? '✓ Aprobado' : '✖ Rechazado'}</span > `;
     }
     try {
-      await fetch(`/api/session/${encodeURIComponent(sessionId)}/confirm`, {
+      await fetch(`/ api / session / ${encodeURIComponent(sessionId)}/confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirmId, approved }),
@@ -755,31 +859,109 @@ async function executeSlashCommand(fullCommandStr) {
   await refreshSessionMeta();
 }
 
+function getSessionIdFromUrl() {
+  const m = window.location.pathname.match(/^\/chat\/([^/?#]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+function syncUrlToSession(sessionId, push = false) {
+  if (!sessionId) return;
+  const target = `/chat/${encodeURIComponent(sessionId)}`;
+  if (window.location.pathname === target) return;
+  try {
+    if (push) {
+      window.history.pushState({ sessionId }, '', target);
+    } else {
+      window.history.replaceState({ sessionId }, '', target);
+    }
+  } catch {
+    // ignorar si el entorno no permite history API
+  }
+}
+
+async function openSessionById(sessionId, pushUrl = true, updateUrl = true) {
+  if (!sessionId) return false;
+  const snap = await sessionSnapshot(sessionId);
+  if (!snap || !snap.ok || !snap.session) return false;
+
+  state.currentSessionId = sessionId;
+  try { localStorage.setItem('barhel_last_session', sessionId); } catch { }
+  if (updateUrl) {
+    syncUrlToSession(sessionId, pushUrl);
+  }
+  renderExistingTranscript(snap.session.turns, snap.snapshot);
+
+  if (snap.snapshot) {
+    setRunning(Boolean(snap.snapshot.turnRunning));
+    if (snap.snapshot.todos) renderTodos(snap.snapshot.todos);
+    if (snap.snapshot.progress) renderProgress(snap.snapshot.progress);
+  } else {
+    setRunning(false);
+  }
+
+  await refreshSessionMeta();
+  return true;
+}
+
 async function ensureSession() {
+  const route = getRouteFromUrl();
+  const isChatRoute = route.view === 'chat';
+
+  if (!isChatRoute) {
+    switchView(route.view, false);
+  }
+
+  // 1. Si viene /chat/<id> en la URL, abrir exactamente esa sesión
+  if (route.sessionId) {
+    const opened = await openSessionById(route.sessionId, false, true);
+    if (opened) return;
+    showToast(`Sesión #${route.sessionId} no encontrada, cargando sesión reciente`, 'warn');
+  }
+
+  // 2. Si no hay /chat/<id>, intentar la última sesión usada en este navegador
+  let lastLocalId = null;
+  try { lastLocalId = localStorage.getItem('barhel_last_session'); } catch { }
+  if (lastLocalId) {
+    const opened = await openSessionById(lastLocalId, false, isChatRoute);
+    if (opened) return;
+  }
+
+  // 3. Fallback: sesión por defecto del servidor
   const { data } = await api('/api/sessions', { method: 'POST', body: {} });
   if (data && data.ok) {
-    state.currentSessionId = data.sessionId;
-    await refreshSessionMeta();
-    const snap = await sessionSnapshot(data.sessionId);
-    if (snap && snap.session) renderExistingTranscript(snap.session.turns);
+    await openSessionById(data.sessionId, false, isChatRoute);
   }
 }
 
 async function sessionSnapshot(id) {
-  const { data } = await api(`/api/session/${id}`);
+  const { data } = await api(`/api/session/${encodeURIComponent(id)}`);
   return data;
 }
 
-function renderExistingTranscript(turns) {
-  $('#transcript').innerHTML = '';
-  if (!turns || !turns.length) {
-    // Mantener welcome card inicial
+function renderExistingTranscript(turns, liveSnapshot = null) {
+  const hasTurns = Array.isArray(turns) && turns.length > 0;
+  const liveEvents = (liveSnapshot && Array.isArray(liveSnapshot.liveEvents)) ? liveSnapshot.liveEvents : [];
+  const hasLive = liveEvents.length > 0;
+
+  if (!hasTurns && !hasLive) {
     return;
   }
-  for (const t of turns) {
-    if (t.prompt) renderUserTurn(t.prompt);
-    if (t.thought) renderThought({ thought: t.thought });
-    if (t.summary) renderFinish({ summary: t.summary });
+
+  $('#transcript').innerHTML = '';
+  if (hasTurns) {
+    for (const t of turns) {
+      if (t.prompt) renderUserTurn(t.prompt);
+      if (t.thought) renderThought({ thought: t.thought });
+      if (t.summary) renderFinish({ summary: t.summary });
+    }
+  }
+
+  // Reproducir eventos del turno en curso (si la página se recargó mientras el agente trabajaba)
+  if (hasLive) {
+    for (const ev of liveEvents) {
+      if (!ev || ev.type === 'session_meta' || ev.type === 'turn_end') continue;
+      handleEvent(ev);
+    }
   }
 }
 
@@ -896,49 +1078,68 @@ function selectCommandByIndex(index) {
 // 1. Sessions View
 async function loadSessions() {
   const panel = $('#sessions-list');
-  panel.innerHTML = '<div class="loading-spinner">Cargando sesiones...</div>';
+  panel.innerHTML = '<div class="loading-spinner">Cargando sesiones…</div>';
   const { data } = await api('/api/sessions');
   const active = data.active || [];
   const history = data.history || [];
 
-  $('#badge-sessions-count').textContent = (active.length + history.length).toString();
+  const uniqueCount = new Set([...active.map((a) => a.sessionId), ...history.map((h) => h.id)]).size;
+  $('#badge-sessions-count').textContent = String(uniqueCount);
 
-  let html = '';
-  html += '<div class="section-badge-title">Sesiones Activas en Memoria</div>';
-  if (!active.length) html += '<div class="empty-state-box"><p class="es-desc">No hay sesiones activas en este momento.</p></div>';
-  for (const s of active) {
-    html += `
-      <div class="session-card active">
-        <div>
-          <div class="sc-title">${escapeHtml(s.title || 'Sesión sin título')}</div>
-          <div class="sc-meta">ID: #${s.sessionId} · ${escapeHtml(s.workdir)} · ${s.turnsCount} turnos · Líder: ${s.leader}</div>
+  const activeIds = new Set(active.map((a) => a.sessionId));
+  const archivedHistory = history.filter((h) => !activeIds.has(h.id)).slice(0, 30);
+
+  const renderCard = (s, isActive) => {
+    const id = isActive ? s.sessionId : s.id;
+    const isCurrent = id === state.currentSessionId;
+    const running = Boolean(isActive && s.turnRunning);
+    const dateStr = s.updatedAt ? new Date(s.updatedAt).toLocaleDateString() : (s.lastActive ? new Date(s.lastActive).toLocaleDateString() : '');
+    const workdirShort = (s.workdir || '').split(/[\\/]/).filter(Boolean).slice(-2).join('/') || s.workdir || './';
+
+    return `
+      <div class="session-card ${isCurrent ? 'active' : ''}">
+        <div class="sc-head">
+          <div class="sc-title" title="${escapeHtml(s.title || 'Sesión')}">${escapeHtml(s.title || 'Sesión sin título')}</div>
+          ${running ? '<span class="sc-status running">Ejecutando</span>' : (isCurrent ? '<span class="sc-status current">Actual</span>' : '')}
+        </div>
+        <div class="sc-path" title="${escapeHtml(s.workdir || '')}">${escapeHtml(workdirShort)}</div>
+        <div class="sc-meta-row">
+          <span class="tag-pill">${escapeHtml(s.leader || 'deepseek')}</span>
+          <span>${s.turnsCount ?? 0} turnos</span>
+          ${dateStr ? `<span>· ${dateStr}</span>` : ''}
+          <span class="sc-id">#${escapeHtml(id.slice(0, 8))}</span>
         </div>
         <div class="sc-actions">
-          <button class="btn primary" data-act="open" data-id="${s.sessionId}">Abrir Chat</button>
-          <button class="btn ghost" data-act="close" data-id="${s.sessionId}">Cerrar</button>
+          <button class="btn ${isCurrent ? 'ghost' : 'primary'}" data-act="open" data-id="${escapeHtml(id)}">${isActive ? 'Abrir' : 'Reanudar'}</button>
+          ${isActive
+        ? `<button class="btn ghost" data-act="close" data-id="${escapeHtml(id)}">Cerrar</button>`
+        : `<button class="btn ghost" data-act="export-md" data-id="${escapeHtml(id)}">Exportar</button>`}
         </div>
       </div>
     `;
-  }
+  };
 
-  html += '<div class="section-badge-title" style="margin-top:24px;">Historial Guardado en Disco</div>';
-  if (!history.length) html += '<div class="empty-state-box"><p class="es-desc">No hay sesiones en el historial de este workspace.</p></div>';
-  for (const s of history.slice(0, 30)) {
-    const isActive = active.some((a) => a.sessionId === s.id);
-    html += `
-      <div class="session-card ${isActive ? 'active' : ''}">
-        <div>
-          <div class="sc-title">${escapeHtml(s.title || 'Sesión')}</div>
-          <div class="sc-meta">#${s.id} · ${s.turnsCount} turnos · Líder: ${s.leader} · ${s.updatedAt ? s.updatedAt.substring(0, 10) : ''}</div>
-        </div>
-        <div class="sc-actions">
-          <button class="btn" data-act="open" data-id="${s.id}">Reanudar</button>
-          <button class="btn ghost" data-act="export-md" data-id="${s.id}">Exportar</button>
-        </div>
+  panel.innerHTML = `
+    <div class="sessions-section">
+      <div class="sessions-section-header">
+        <span class="section-badge-title">Activas en memoria</span>
+        <span class="insp-badge">${active.length}</span>
       </div>
-    `;
-  }
-  panel.innerHTML = html;
+      ${active.length
+      ? `<div class="sessions-grid">${active.map((s) => renderCard(s, true)).join('')}</div>`
+      : '<div class="empty-state-box"><p class="es-desc">No hay sesiones activas en memoria.</p></div>'}
+    </div>
+
+    <div class="sessions-section">
+      <div class="sessions-section-header">
+        <span class="section-badge-title">Historial guardado</span>
+        <span class="insp-badge">${archivedHistory.length}</span>
+      </div>
+      ${archivedHistory.length
+      ? `<div class="sessions-grid">${archivedHistory.map((s) => renderCard(s, false)).join('')}</div>`
+      : '<div class="empty-state-box"><p class="es-desc">No hay otras sesiones guardadas en el historial.</p></div>'}
+    </div>
+  `;
 }
 
 // 2. Skills View
@@ -1150,12 +1351,14 @@ async function loadAuth() {
 
 // 6. Settings View
 async function loadSettings() {
-  const [{ data: pd }, { data: cd }] = await Promise.all([
+  const [{ data: pd }, { data: cd }, { data: td }] = await Promise.all([
     api('/api/providers'),
     api('/api/config'),
+    api('/api/telegram/status'),
   ]);
   const providers = pd.providers || [];
   const cfg = cd.config || { leader: 'deepseek', workers: [], autonomousDefault: false, maxIterations: 25 };
+  const tg = (td && td.status) || { running: false, configured: false, enabled: true, provider: cfg.leader || 'deepseek', chatId: '' };
 
   const FREE_MODELS = [
     { id: 'deepseek/deepseek-r1:free', name: 'DeepSeek R1 (Free - Razonamiento)' },
@@ -1171,122 +1374,260 @@ async function loadSettings() {
 
   const form = $('#settings-form');
   form.innerHTML = `
-    <div class="settings-field">
-      <label>Modelo Líder Principal (Orquestador ReAct)</label>
-      <select id="cfg-leader">
-        ${providers.map((p) => `<option value="${p.id}" ${p.id === cfg.leader ? 'selected' : ''}>${escapeHtml(p.name)} (${p.id})</option>`).join('')}
-      </select>
+    <!-- Tarjeta 1: Agente y Comportamiento -->
+    <div class="settings-card">
+      <div class="settings-card-header">
+        <div>
+          <div class="settings-card-title">Agente y Comportamiento</div>
+          <div class="settings-card-desc">Define el modelo principal, límite de pasos y preferencias de ejecución.</div>
+        </div>
+      </div>
+
+      <div class="settings-row-2">
+        <div class="settings-field">
+          <label>Modelo Líder Principal</label>
+          <select id="cfg-leader">
+            ${providers.map((p) => `<option value="${p.id}" ${p.id === cfg.leader ? 'selected' : ''}>${escapeHtml(p.name)} (${p.id})</option>`).join('')}
+          </select>
+        </div>
+        <div class="settings-field">
+          <label>Máximo de iteraciones ReAct por turno</label>
+          <input type="number" id="cfg-max" value="${cfg.maxIterations || 60}" min="1" max="200" />
+        </div>
+      </div>
+
+      <div class="settings-row-2">
+        <label class="settings-check-item">
+          <input type="checkbox" id="cfg-auto" ${cfg.autonomousDefault ? 'checked' : ''} />
+          <span>Modo autónomo por defecto (sin confirmaciones)</span>
+        </label>
+        <label class="settings-check-item">
+          <input type="checkbox" id="cfg-desktop-notify" ${(cfg.desktopNotifications || isDesktopNotifyEnabled()) ? 'checked' : ''} />
+          <span>Notificaciones de escritorio al terminar</span>
+        </label>
+      </div>
+
+      <div class="settings-field">
+        <label>Workers secundarios habilitados</label>
+        <div class="settings-workers-grid">
+          ${providers.filter((p) => p.id !== cfg.leader).map((p) => `
+            <label class="settings-check-item">
+              <input type="checkbox" class="cfg-worker-check" value="${p.id}" ${(cfg.workers || []).includes(p.id) ? 'checked' : ''} />
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.name)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
     </div>
 
-    <!-- FreeLLMAPI Settings Box -->
-    <div class="settings-field" style="background:rgba(168,85,247,0.04);border:1px solid rgba(168,85,247,0.25);border-radius:var(--radius-md);padding:14px;margin:4px 0;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <label style="font-weight:700;color:var(--purple);display:flex;align-items:center;gap:6px;">
-          <span>⚡</span> Configuración FreeLLMAPI (Self-Hosted / Gateway Gratuito)
-        </label>
-        <a href="https://github.com/tashfeenahmed/freellmapi" target="_blank" style="font-size:11px;color:var(--purple);text-decoration:none;font-weight:600;">Ver en GitHub ↗</a>
-      </div>
-      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px;">
-        Conecta un gateway FreeLLMAPI local o remoto (OpenAI-compatible) con auto-failover y rotación entre Google, Groq, Cerebras, Mistral, etc.
-      </div>
-      <div style="display:flex;flex-direction:column;gap:10px;">
-        <div>
-          <label style="font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px;">Endpoint Base URL:</label>
-          <input type="text" id="cfg-freellmapi-url" placeholder="http://localhost:3001/v1" value="${escapeHtml(cfg.freellmapiBaseUrl || 'http://localhost:3001/v1')}" style="font-family:var(--font-mono);font-size:12px;" />
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+    <!-- Tarjeta 2: Proveedores API -->
+    <div class="settings-row-2">
+      <div class="settings-card">
+        <div class="settings-card-header">
           <div>
-            <label style="font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px;">API Key (opcional):</label>
-            <input type="password" id="cfg-freellmapi-key" placeholder="free o tu token..." value="${escapeHtml(cfg.freellmapiApiKey || '')}" style="font-family:var(--font-mono);font-size:12px;" />
+            <div class="settings-card-title">FreeLLMAPI</div>
+            <div class="settings-card-desc">Gateway OpenAI-compatible local o remoto con rotación gratuita.</div>
           </div>
-          <div>
-            <label style="font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px;">Modelo / Alias:</label>
-            <input type="text" id="cfg-freellmapi-model" placeholder="auto, gemini-2.0-flash, llama-3.3-70b..." value="${escapeHtml(cfg.freellmapiModel || 'auto')}" style="font-family:var(--font-mono);font-size:12px;" />
+          <a href="https://github.com/tashfeenahmed/freellmapi" target="_blank" class="settings-card-link">GitHub ↗</a>
+        </div>
+        <div class="settings-field">
+          <label>Endpoint Base URL</label>
+          <input type="text" id="cfg-freellmapi-url" class="mono-input" placeholder="http://localhost:3001/v1" value="${escapeHtml(cfg.freellmapiBaseUrl || 'http://localhost:3001/v1')}" />
+        </div>
+        <div class="settings-row-2">
+          <div class="settings-field">
+            <label>API Key (opcional)</label>
+            <input type="password" id="cfg-freellmapi-key" class="mono-input" placeholder="free o token…" value="${escapeHtml(cfg.freellmapiApiKey || '')}" />
+          </div>
+          <div class="settings-field">
+            <label>Modelo / Alias</label>
+            <input type="text" id="cfg-freellmapi-model" class="mono-input" placeholder="auto" value="${escapeHtml(cfg.freellmapiModel || 'auto')}" />
           </div>
         </div>
       </div>
-    </div>
 
-    <!-- OpenRouter API Settings Box -->
-    <div class="settings-field" style="background:rgba(56,189,248,0.04);border:1px solid rgba(56,189,248,0.2);border-radius:var(--radius-md);padding:14px;margin:4px 0;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <label style="font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;">
-          <span>🌐</span> Configuración OpenRouter (Modelos Gratuitos / API)
-        </label>
-        <a href="https://openrouter.ai/keys" target="_blank" style="font-size:11px;color:var(--cyan);text-decoration:none;font-weight:600;">Obtener API Key gratis ↗</a>
-      </div>
-      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px;">
-        Permite usar DeepSeek R1, Llama 3.3, Qwen 2.5 Coder o Gemini gratis mediante API directa, sin requerir navegador Playwright.
-      </div>
-      <div style="display:flex;flex-direction:column;gap:10px;">
-        <div>
-          <label style="font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px;">OpenRouter API Key:</label>
-          <input type="password" id="cfg-openrouter-key" placeholder="sk-or-v1-xxxxxxxx..." value="${escapeHtml(cfg.openrouterApiKey || '')}" style="font-family:var(--font-mono);font-size:12px;" />
+      <div class="settings-card">
+        <div class="settings-card-header">
+          <div>
+            <div class="settings-card-title">OpenRouter API</div>
+            <div class="settings-card-desc">Modelos gratuitos vía API directa sin navegador Playwright.</div>
+          </div>
+          <a href="https://openrouter.ai/keys" target="_blank" class="settings-card-link">API Key ↗</a>
         </div>
-        <div>
-          <label style="font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px;">Modelo de OpenRouter seleccionado:</label>
+        <div class="settings-field">
+          <label>OpenRouter API Key</label>
+          <input type="password" id="cfg-openrouter-key" class="mono-input" placeholder="sk-or-v1-…" value="${escapeHtml(cfg.openrouterApiKey || '')}" />
+        </div>
+        <div class="settings-field">
+          <label>Modelo seleccionado</label>
           <select id="cfg-openrouter-model">
-            ${FREE_MODELS.map((m) => `<option value="${m.id}" ${m.id === currentModel ? 'selected' : ''}>${m.name} [${m.id}]</option>`).join('')}
+            ${FREE_MODELS.map((m) => `<option value="${m.id}" ${m.id === currentModel ? 'selected' : ''}>${m.name}</option>`).join('')}
             ${!FREE_MODELS.some(m => m.id === currentModel) && currentModel ? `<option value="${escapeHtml(currentModel)}" selected>${escapeHtml(currentModel)} (Personalizado)</option>` : ''}
           </select>
         </div>
       </div>
     </div>
 
-    <div class="settings-field">
-      <label>Workers de Soporte Multi-Agente</label>
-      <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
-        ${providers.filter((p) => p.id !== cfg.leader).map((p) => `
-          <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
-            <input type="checkbox" class="cfg-worker-check" value="${p.id}" ${(cfg.workers || []).includes(p.id) ? 'checked' : ''} />
-            <span>${escapeHtml(p.name)}</span>
-          </label>
-        `).join('')}
+    <div class="settings-actions-row">
+      <button id="cfg-save-btn" class="btn primary">Guardar configuración</button>
+      <span id="cfg-save-msg" style="font-size:12px;font-weight:500;"></span>
+    </div>
+
+    <!-- Tarjeta 3: Bot de Telegram -->
+    <div class="settings-card">
+      <div class="settings-card-header">
+        <div>
+          <div class="settings-card-title">Bot de Telegram (Asistente Único)</div>
+          <div class="settings-card-desc">Conversación única con Barhel desde Telegram con acceso en vivo al estado y control de tus sesiones.</div>
+        </div>
+        <span id="tg-status-pill" class="meta-chip" style="color:${tg.running ? 'var(--green)' : 'var(--text-muted)'};border-color:${tg.running ? 'rgba(34,197,94,0.35)' : 'var(--border)'};">
+          ${tg.running ? `Conectado${tg.botUsername ? ` (@${escapeHtml(tg.botUsername)})` : ''}` : 'Detenido'}
+        </span>
       </div>
-    </div>
 
-    <div class="settings-field">
-      <label>Máximo de Iteraciones ReAct por Turno</label>
-      <input type="number" id="cfg-max" value="${cfg.maxIterations || 25}" min="1" max="100" />
-    </div>
+      ${tg.lastError ? `<div style="font-size:12px;color:#fca5a5;background:var(--red-soft);border:1px solid rgba(239,68,68,0.28);padding:8px 10px;border-radius:var(--radius-sm);">Error: ${escapeHtml(tg.lastError)}</div>` : ''}
 
-    <div class="settings-field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-        <input type="checkbox" id="cfg-auto" ${cfg.autonomousDefault ? 'checked' : ''} />
-        <span>Modo Autónomo por defecto (sin pedir confirmación para cada cambio)</span>
+      <div class="settings-field">
+        <label>Bot Token (de @BotFather)</label>
+        <input type="password" id="cfg-tg-token" class="mono-input" placeholder="123456789:ABCdefGHIjklMNOpqrSTUvwxYZ" value="${escapeHtml(cfg.telegramToken || '')}" />
+      </div>
+
+      <div class="settings-row-2">
+        <div class="settings-field">
+          <label>Proveedor LLM para Telegram</label>
+          <select id="cfg-tg-provider">
+            <option value="" ${!cfg.telegramProvider ? 'selected' : ''}>Usar Líder actual (${escapeHtml(cfg.leader || 'deepseek')})</option>
+            ${providers.map((p) => `<option value="${p.id}" ${p.id === cfg.telegramProvider ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="settings-field">
+          <label>Chat ID autorizado (opcional)</label>
+          <input type="text" id="cfg-tg-chatid" class="mono-input" placeholder="Auto al escribir /start" value="${escapeHtml(cfg.telegramChatId || tg.chatId || '')}" />
+        </div>
+      </div>
+
+      <label class="settings-check-item" style="width:fit-content;">
+        <input type="checkbox" id="cfg-tg-enabled" ${cfg.telegramEnabled !== false ? 'checked' : ''} />
+        <span>Iniciar automáticamente con Barhel Web</span>
       </label>
-    </div>
 
-    <div style="display:flex;align-items:center;gap:12px;margin-top:10px;">
-      <button id="cfg-save-btn" class="btn primary">Guardar Configuración</button>
-      <span id="cfg-save-msg" style="font-size:12px;font-weight:600;"></span>
+      <div class="settings-actions-row">
+        <button id="btn-tg-save" class="btn primary">Guardar y conectar</button>
+        <button id="btn-tg-test" class="btn ghost">Enviar prueba</button>
+        ${tg.running ? '<button id="btn-tg-stop" class="btn ghost" style="color:var(--red);">Detener bot</button>' : ''}
+        <span id="tg-save-msg" style="font-size:12px;color:var(--text-muted);"></span>
+      </div>
     </div>
   `;
 
-  $('#cfg-leader').addEventListener('change', () => loadSettings());
-  $('#cfg-save-btn').addEventListener('click', async () => {
-    const leader = $('#cfg-leader').value;
-    const workers = $$('.cfg-worker-check:checked').map((c) => c.value);
-    const maxIterations = parseInt($('#cfg-max').value, 10) || 25;
-    const autonomousDefault = $('#cfg-auto').checked;
-    const openrouterApiKey = $('#cfg-openrouter-key')?.value.trim() || undefined;
-    const openrouterModel = $('#cfg-openrouter-model')?.value.trim() || undefined;
-    const freellmapiBaseUrl = $('#cfg-freellmapi-url')?.value.trim() || undefined;
-    const freellmapiApiKey = $('#cfg-freellmapi-key')?.value.trim() || undefined;
-    const freellmapiModel = $('#cfg-freellmapi-model')?.value.trim() || undefined;
+  // No recargar el formulario al cambiar el líder (antes borraba la selección sin guardar)
 
-    const { data } = await api('/api/config', {
-      method: 'POST',
-      body: { leader, workers, maxIterations, autonomousDefault, openrouterApiKey, openrouterModel, freellmapiBaseUrl, freellmapiApiKey, freellmapiModel },
-    });
+  $('#btn-tg-save')?.addEventListener('click', async () => {
+    const telegramToken = $('#cfg-tg-token')?.value.trim() || '';
+    const telegramProvider = $('#cfg-tg-provider')?.value.trim() || '';
+    const telegramChatId = $('#cfg-tg-chatid')?.value.trim() || '';
+    const telegramEnabled = $('#cfg-tg-enabled')?.checked ?? true;
+    const msgEl = $('#tg-save-msg');
+    if (msgEl) msgEl.textContent = 'Conectando…';
 
+    try {
+      const { data } = await api('/api/telegram/config', {
+        method: 'POST',
+        body: { telegramToken, telegramProvider, telegramChatId, telegramEnabled },
+      });
+
+      if (data && data.ok) {
+        if (data.status?.running) {
+          showToast(`Bot de Telegram conectado${data.status.botUsername ? ` (@${data.status.botUsername})` : ''}`, 'success');
+        } else if (data.status?.lastError) {
+          showToast(`Error Telegram: ${data.status.lastError}`, 'error');
+        } else {
+          showToast('Configuración de Telegram guardada', 'success');
+        }
+        loadSettings();
+      } else {
+        showToast('No se pudo guardar la configuración de Telegram', 'error');
+      }
+    } catch (err) {
+      showToast('Error al guardar Telegram: ' + (err?.message || err), 'error');
+    }
+  });
+
+  $('#btn-tg-stop')?.addEventListener('click', async () => {
+    const { data } = await api('/api/telegram/stop', { method: 'POST' });
     if (data && data.ok) {
-      showToast('Configuración guardada con éxito', 'success');
-      $('#cfg-save-msg').textContent = '✔ Guardado';
-      $('#cfg-save-msg').style.color = 'var(--green)';
-      refreshSessionMeta();
+      showToast('Bot de Telegram detenido', 'info');
+      loadSettings();
+    }
+  });
+
+  $('#btn-tg-test')?.addEventListener('click', async () => {
+    const chatId = $('#cfg-tg-chatid')?.value.trim() || '';
+    const { data } = await api('/api/telegram/test', { method: 'POST', body: { chatId } });
+    if (data && data.ok) {
+      showToast('Mensaje de prueba enviado a Telegram', 'success');
     } else {
-      showToast('Error al guardar configuración', 'error');
+      showToast(data?.error || 'No se pudo enviar el mensaje de prueba', 'error');
+    }
+  });
+
+  $('#cfg-save-btn')?.addEventListener('click', async () => {
+    const btn = $('#cfg-save-btn');
+    const msgEl = $('#cfg-save-msg');
+    if (btn) btn.disabled = true;
+    if (msgEl) { msgEl.textContent = 'Guardando…'; msgEl.style.color = 'var(--text-muted)'; }
+
+    try {
+      const leader = $('#cfg-leader')?.value || 'deepseek';
+      const workers = $$('.cfg-worker-check:checked').map((c) => c.value).filter((w) => w !== leader);
+      const maxIterations = parseInt($('#cfg-max')?.value || '60', 10) || 60;
+      const autonomousDefault = Boolean($('#cfg-auto')?.checked);
+      let desktopNotifications = Boolean($('#cfg-desktop-notify')?.checked);
+      try {
+        desktopNotifications = await setDesktopNotifyEnabled(desktopNotifications, false);
+      } catch {
+        // continuar guardando aunque el navegador bloquee Notification API
+      }
+      const openrouterApiKey = $('#cfg-openrouter-key')?.value.trim() || undefined;
+      const openrouterModel = $('#cfg-openrouter-model')?.value.trim() || undefined;
+      const freellmapiBaseUrl = $('#cfg-freellmapi-url')?.value.trim() || undefined;
+      const freellmapiApiKey = $('#cfg-freellmapi-key')?.value.trim() || undefined;
+      const freellmapiModel = $('#cfg-freellmapi-model')?.value.trim() || undefined;
+
+      const { data } = await api('/api/config', {
+        method: 'POST',
+        body: { leader, workers, maxIterations, autonomousDefault, desktopNotifications, openrouterApiKey, openrouterModel, freellmapiBaseUrl, freellmapiApiKey, freellmapiModel },
+      });
+
+      if (data && data.ok) {
+        // Aplicar también el cambio de líder a la sesión activa si corresponde
+        if (state.currentSessionId && leader !== state.leader) {
+          await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/command`, {
+            method: 'POST',
+            body: { command: 'leader', arg: leader },
+          }).catch(() => {});
+        }
+        showToast('Configuración guardada con éxito', 'success');
+        if (msgEl) {
+          msgEl.textContent = '✔ Guardado';
+          msgEl.style.color = 'var(--green)';
+        }
+        refreshSessionMeta();
+      } else {
+        showToast(data?.error || 'Error al guardar configuración', 'error');
+        if (msgEl) {
+          msgEl.textContent = '✖ Error';
+          msgEl.style.color = 'var(--red)';
+        }
+      }
+    } catch (err) {
+      showToast('Error al guardar configuración: ' + (err?.message || err), 'error');
+      if (msgEl) {
+        msgEl.textContent = '✖ Error';
+        msgEl.style.color = 'var(--red)';
+      }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 }
@@ -1649,18 +1990,22 @@ function init() {
     const { data } = await api('/api/sessions', { method: 'POST', body: {} });
     if (data && data.ok) {
       state.currentSessionId = data.sessionId;
-      $('#transcript').innerHTML = '';
+      syncUrlToSession(data.sessionId, true);
+      clearTranscript();
+      setRunning(false);
       await refreshSessionMeta();
       showToast('Nueva sesión iniciada', 'success');
     }
   });
 
   $('#btn-create-session-alt')?.addEventListener('click', async () => {
-    const { data } = await api('/api/sessions', { method: 'POST', body: {} });
+    const { data } = await api('/api/sessions', { method: 'POST', body: { resume: false } });
     if (data && data.ok) {
       state.currentSessionId = data.sessionId;
+      syncUrlToSession(data.sessionId, true);
       switchView('chat');
-      $('#transcript').innerHTML = '';
+      clearTranscript();
+      setRunning(false);
       await refreshSessionMeta();
       showToast('Nueva sesión creada', 'success');
     }
@@ -1846,12 +2191,11 @@ function init() {
     if (!btn) return;
     const { act, id } = btn.dataset;
     if (act === 'open') {
-      state.currentSessionId = id;
       switchView('chat');
-      const snap = await sessionSnapshot(id);
-      if (snap && snap.session) renderExistingTranscript(snap.session.turns);
-      await refreshSessionMeta();
-      showToast(`Sesión #${id} cargada`, 'success');
+      const opened = await openSessionById(id, true);
+      if (opened) {
+        showToast(`Sesión #${id} cargada`, 'success');
+      }
     } else if (act === 'close') {
       await api(`/api/session/${id}/close`, { method: 'POST' });
       loadSessions();
@@ -2192,7 +2536,36 @@ function initLayoutToggles() {
       });
     });
   }
+  const btnNotify = $('#btn-toggle-notify');
+  if (btnNotify) {
+    const syncNotifyBtn = (on) => {
+      btnNotify.classList.toggle('active', on);
+      btnNotify.title = on ? 'Notificaciones de escritorio: ACTIVADAS' : 'Notificaciones de escritorio: DESACTIVADAS';
+    };
+    syncNotifyBtn(isDesktopNotifyEnabled());
+    btnNotify.addEventListener('click', async () => {
+      const next = await setDesktopNotifyEnabled(!isDesktopNotifyEnabled(), true);
+      if (next) {
+        showToast('Notificaciones de escritorio activadas', 'success');
+        fireBrowserNotification('Barhel', 'Las notificaciones de escritorio están activas.', state.currentSessionId);
+      } else {
+        showToast('Notificaciones de escritorio desactivadas', 'info');
+      }
+    });
+  }
 }
+
+window.addEventListener('popstate', () => {
+  const route = getRouteFromUrl();
+  if (route.view === 'chat') {
+    switchView('chat', false);
+    if (route.sessionId && route.sessionId !== state.currentSessionId) {
+      void openSessionById(route.sessionId, false, false);
+    }
+  } else {
+    switchView(route.view, false);
+  }
+});
 
 document.addEventListener('DOMContentLoaded', () => {
   initLayoutToggles();

@@ -21,6 +21,7 @@ import { ContextManager } from '../utils/ContextManager.js';
 import { ProjectRules } from '../utils/ProjectRules.js';
 import { MentionResolver } from '../utils/MentionResolver.js';
 import { RateLimiter } from '../utils/RateLimiter.js';
+import { sendDesktopNotification } from '../utils/notify.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import pc from 'picocolors';
@@ -54,7 +55,7 @@ export class Orchestrator {
 
     this.options = {
       autonomous: options.autonomous ?? savedConfig?.autonomousDefault ?? false,
-      maxIterations: options.maxIterations ?? savedConfig?.maxIterations ?? 25,
+      maxIterations: options.maxIterations ?? savedConfig?.maxIterations ?? 60,
       headless: options.headless ?? true,
       workdir: options.workdir ?? process.cwd(),
       leader,
@@ -478,7 +479,8 @@ export class Orchestrator {
       : this.buildTurnPrompt(userGoal, mentionBlock);
 
     let iteration = 0;
-    const maxIterations = this.options.maxIterations ?? 25;
+    const liveMax = ConfigManager.loadConfig()?.maxIterations;
+    const maxIterations = liveMax ?? this.options.maxIterations ?? 60;
     const iteratorState = { fallbackRetries: 0 };
     const currentTurnRecord: TurnRecord = {
       prompt: userGoal,
@@ -657,6 +659,12 @@ export class Orchestrator {
         if (action.type === 'finish') {
           console.log(`\n${pc.green('✓')} ${pc.bold(pc.green('TAREA COMPLETADA:'))}\n${pc.white(action.summary || 'Fin del trabajo.')}\n`);
           EventBus.emit(this.getSessionId(), 'finish', { summary: action.summary || 'Fin del trabajo.' });
+          if (ConfigManager.loadConfig()?.desktopNotifications) {
+            sendDesktopNotification(
+              `Barhel · ${this.currentSession.title}`,
+              action.summary || 'Tarea completada.'
+            );
+          }
           if (this.autoCommit && (this.options.autonomous ?? false)) {
             await this.tryAutoCommit(action.summary);
           }
@@ -796,7 +804,7 @@ export class Orchestrator {
       }
 
       if (iteration - iteratorState.fallbackRetries >= maxIterations) {
-        logger.warn(`Se alcanzó el límite de pasos ReAct (${maxIterations}).`);
+        logger.warn(`Se alcanzó el límite de pasos ReAct (${maxIterations}). Escribe "continúa" para seguir desde donde quedó, o aumenta el límite en Ajustes.`);
       }
     }
   } finally {

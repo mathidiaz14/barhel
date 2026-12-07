@@ -87,12 +87,12 @@ export class BaseDriver {
             const execFileAsync = promisify(execFile);
             try {
                 if (process.platform === 'win32') {
-                    // Obtener PIDs de procesos Chrome que usen nuestro directorio de sesión
-                    const escapedDir = sessionDir.replace(/\\/g, '\\\\').replace(/'/g, "''");
+                    // Obtener PIDs de procesos Chrome/Edge que usen nuestro directorio de sesión (-like usa wildcards, NO escapar \)
+                    const escapedDir = sessionDir.replace(/'/g, "''");
                     const { stdout } = await execFileAsync('powershell.exe', [
                         '-NoProfile',
                         '-Command',
-                        `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | ForEach-Object { $_.ProcessId }`,
+                        `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | ForEach-Object { $_.ProcessId }`,
                     ]);
                     const pids = stdout.trim().split(/\s+/).filter((p) => p.length > 0);
                     if (pids.length > 0) {
