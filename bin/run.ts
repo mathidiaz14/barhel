@@ -622,6 +622,21 @@ program
       process.exit(0);
     }
 
+    if (action === 'restart') {
+      const prev = DaemonManager.getWebStatus();
+      const targetPort = prev.port || port;
+      DaemonManager.stopWebDaemon();
+      await new Promise((r) => setTimeout(r, 500));
+      const next = DaemonManager.startWebDaemon(targetPort, options.workdir);
+      if (next.running) {
+        const targetUrl = `http://localhost:${next.port || targetPort}`;
+        console.log(pc.green(`\n✔ [SERVIDOR WEB REINICIADO] PID: ${next.pid}`));
+        console.log(pc.bold(pc.cyan(`  URL: ${targetUrl}`)));
+        console.log(pc.dim(`  Logs: ${next.logPath}\n`));
+      }
+      process.exit(0);
+    }
+
     if (action === 'status') {
       const status = DaemonManager.getWebStatus();
       if (status.running) {
@@ -672,6 +687,47 @@ program
       console.log(pc.dim(`  Para detenerlo: barhel web stop\n`));
       if (options.open !== false || action === 'open') {
         await openInBrowser(targetUrl);
+      }
+    }
+  });
+
+// Subcomando: Reiniciar el servidor web de Barhel en un solo paso
+program
+  .command('restart')
+  .description('Reinicia el servidor web de Barhel en segundo plano')
+  .option('-p, --port <number>', 'Puerto del servidor web')
+  .option('-w, --workdir <path>', 'Directorio de trabajo', process.cwd())
+  .option('--open', 'Abrir el navegador tras reiniciar', false)
+  .action(async (options) => {
+    const prev = DaemonManager.getWebStatus();
+    const port = options.port ? parseInt(options.port, 10) : (prev.port || 7898);
+    if (isNaN(port) || port < 1 || port > 65535) {
+      logger.error('Puerto inválido. Debe ser un número entre 1 y 65535.');
+      process.exit(1);
+    }
+
+    DaemonManager.stopWebDaemon();
+    await new Promise((r) => setTimeout(r, 500));
+
+    const next = DaemonManager.startWebDaemon(port, options.workdir);
+    if (next.running) {
+      const targetUrl = `http://localhost:${next.port || port}`;
+      console.log(pc.green(`\n✔ [SERVIDOR WEB REINICIADO] PID: ${next.pid}`));
+      console.log(pc.bold(pc.cyan(`  URL: ${targetUrl}`)));
+      console.log(pc.dim(`  Logs: ${next.logPath}\n`));
+      if (options.open) {
+        try {
+          const { spawn } = await import('node:child_process');
+          if (process.platform === 'win32') {
+            spawn('cmd', ['/c', 'start', '', targetUrl], { detached: false, stdio: 'ignore', windowsHide: true }).unref();
+          } else if (process.platform === 'darwin') {
+            spawn('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
+          } else {
+            spawn('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
+          }
+        } catch {
+          // ignorar
+        }
       }
     }
   });

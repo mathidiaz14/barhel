@@ -33,6 +33,7 @@ export class OpenRouterDriver extends BaseDriver {
   private isStreamingActive = false;
   private customApiKey?: string;
   private customModel?: string;
+  private messages: { role: 'user' | 'assistant'; content: string }[] = [];
 
   constructor(customConfig?: Partial<ProviderConfig>, options?: { apiKey?: string; model?: string }) {
     super({ ...OPENROUTER_CONFIG, ...customConfig });
@@ -64,6 +65,12 @@ export class OpenRouterDriver extends BaseDriver {
     this.isInitialized = true;
   }
 
+  public override async ensureChatPage(targetChatUrl?: string): Promise<void> {
+    if (!targetChatUrl) {
+      this.messages = [];
+    }
+  }
+
   public override async isStreaming(): Promise<boolean> {
     return this.isStreamingActive;
   }
@@ -92,6 +99,11 @@ export class OpenRouterDriver extends BaseDriver {
     }
 
     const model = this.getModel();
+    this.messages.push({ role: 'user', content: prompt });
+    if (this.messages.length > 40) {
+      this.messages = [this.messages[0], ...this.messages.slice(-39)];
+    }
+
     this.isStreamingActive = true;
     this.activeController = new AbortController();
 
@@ -106,7 +118,7 @@ export class OpenRouterDriver extends BaseDriver {
         },
         body: JSON.stringify({
           model,
-          messages: [{ role: 'user', content: prompt }],
+          messages: this.messages,
           stream: true,
         }),
         signal: this.activeController.signal,
@@ -131,6 +143,7 @@ export class OpenRouterDriver extends BaseDriver {
       const reader = response.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let fullText = '';
+      let reasoningFallback = '';
       let buffer = '';
 
       while (true) {
@@ -150,10 +163,13 @@ export class OpenRouterDriver extends BaseDriver {
           try {
             const data = JSON.parse(dataStr);
             const delta = data.choices?.[0]?.delta;
-            const content = delta?.content || delta?.reasoning || '';
+            const content = delta?.content || '';
+            const reasoning = delta?.reasoning || delta?.reasoning_content || '';
             if (content) {
               fullText += content;
-              if (onChunk) onChunk(fullText);
+              if (onChunk) onChunk(content);
+            } else if (reasoning) {
+              reasoningFallback += reasoning;
             }
           } catch {
             // Ignorar líneas no JSON
@@ -161,8 +177,13 @@ export class OpenRouterDriver extends BaseDriver {
         }
       }
 
-      return fullText;
+      const finalOut = (fullText || reasoningFallback).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      if (finalOut) {
+        this.messages.push({ role: 'assistant', content: finalOut });
+      }
+      return finalOut;
     } catch (err: any) {
+      this.messages.pop();
       if (err.name === 'AbortError') {
         return 'Turno interrumpido por el usuario.';
       }

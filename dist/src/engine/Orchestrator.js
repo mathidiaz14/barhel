@@ -34,6 +34,7 @@ export class Orchestrator {
     currentTodos = [];
     isShuttingDown = false;
     isInitialized = false;
+    hasSentSystemPromptInProcess = false;
     turnCount = 0;
     shutdownPromise = null;
     fileWatcher = new FileWatcher();
@@ -176,17 +177,20 @@ export class Orchestrator {
             this.leaderId = newLeaderId;
             this.leaderDriver = DriverFactory.createDriver(newLeaderId);
             this.isInitialized = false;
+            this.hasSentSystemPromptInProcess = false;
         }
         this.activeWorkers = newWorkers;
         // Actualizar sesión actual y configuración
         this.currentSession.leader = this.leaderId;
         this.currentSession.workers = this.activeWorkers;
         HistoryManager.saveSession(this.currentSession);
+        const existingCfg = ConfigManager.loadConfig();
         ConfigManager.saveConfig({
+            ...(existingCfg || {}),
             leader: this.leaderId,
             workers: this.activeWorkers,
             autonomousDefault: this.options.autonomous,
-            maxIterations: this.options.maxIterations,
+            maxIterations: existingCfg?.maxIterations ?? this.options.maxIterations,
             fallbackOrder: this.fallbackOrder,
             autoSummarize: this.autoSummarize,
             autoCommit: this.autoCommit,
@@ -269,6 +273,7 @@ export class Orchestrator {
         this.currentSession = targetSession;
         this.turnCount = targetSession.turns.length;
         this.activeWorkers = targetSession.workers;
+        this.hasSentSystemPromptInProcess = false;
         if (targetSession.chatUrl) {
             this.leaderDriver.setChatUrl(targetSession.chatUrl);
             if (this.isInitialized) {
@@ -290,6 +295,7 @@ export class Orchestrator {
         });
         this.currentSession = newSession;
         this.turnCount = 0;
+        this.hasSentSystemPromptInProcess = false;
         this.leaderDriver.setChatUrl(undefined);
         if (this.isInitialized) {
             // Navegar a URL base para abrir nuevo chat limpio
@@ -405,10 +411,12 @@ export class Orchestrator {
         }
         this.turnCount++;
         const isFirstTurn = this.turnCount === 1;
+        const needsSystemPrompt = isFirstTurn || (!this.hasSentSystemPromptInProcess && !this.leaderDriver.getChatUrl());
         const { block: mentionBlock } = await MentionResolver.resolveMentions(this.toolEngine.getWorkdir(), userGoal, this.toolEngine.getCodeGraph());
-        let nextPrompt = isFirstTurn
+        let nextPrompt = needsSystemPrompt
             ? this.buildSystemPrompt(userGoal, mentionBlock)
             : this.buildTurnPrompt(userGoal, mentionBlock);
+        this.hasSentSystemPromptInProcess = true;
         let iteration = 0;
         const liveMax = ConfigManager.loadConfig()?.maxIterations;
         const maxIterations = liveMax ?? this.options.maxIterations ?? 60;
@@ -483,19 +491,21 @@ export class Orchestrator {
                 }
                 // Parsear respuesta con tolerancia a fallos
                 let parseResult = ResponseParser.parse(responseRaw);
-                // Si falló el parseo, intentar autocorrección
-                if (!parseResult.success) {
+                // Si falló el parseo, intentar autocorrección (hasta 2 intentos)
+                for (let fixAttempt = 1; !parseResult.success && fixAttempt <= 2; fixAttempt++) {
                     logger.warn(`Respuesta no parseable: ${parseResult.error}`);
-                    logger.info('Solicitando autocorrección en formato JSON...');
+                    logger.info(`Solicitando autocorrección en formato JSON (intento ${fixAttempt}/2)...`);
                     try {
                         TUI.startThinking(leaderName, `${leaderName} está autocorrigiendo JSON`);
                         const retryRaw = await this.leaderDriver.sendMessage(parseResult.correctionPrompt);
                         TUI.stopThinking();
+                        responseRaw = retryRaw;
                         parseResult = ResponseParser.parse(retryRaw);
                     }
                     catch (retryErr) {
                         TUI.stopThinking();
                         logger.error('Fallo en la reintentación de formato JSON', retryErr);
+                        break;
                     }
                 }
                 if (!parseResult.success || !parseResult.data) {
@@ -753,7 +763,7 @@ export class Orchestrator {
     /**
      * Acota salidas muy largas conservando inicio y final para no desbordar el chat web ni romper el JSON
      */
-    truncateObservation(text, maxChars = 12000) {
+    truncateObservation(text, maxChars = 8000) {
         if (!text || text.length <= maxChars)
             return text;
         const headLen = Math.floor(maxChars * 0.65);
@@ -809,6 +819,7 @@ export class Orchestrator {
         this.leaderId = fallbackId;
         this.leaderDriver = DriverFactory.createDriver(fallbackId);
         this.isInitialized = false;
+        this.hasSentSystemPromptInProcess = false;
         this.currentSession.leader = fallbackId;
         this.currentSession.chatUrl = undefined;
         HistoryManager.saveSession(this.currentSession);
@@ -992,14 +1003,15 @@ Debes responder SIEMPRE Y EXCLUSIVAMENTE con un único bloque JSON válido:
     { "task": "Ejecutar pruebas y validar compilación", "status": "pending", "assignedTo": "leader" }
   ],
   "action": {
-    "type": "read_file" | "edit_file" | "write_file" | "run_command" | "list_directory" | "grep" | "glob" | "check" | "eval_code" | "auto_test" | "codegraph" | "use_skill" | "delegate_task" | "delegate_batch" | "finish",
+    "type": "read_file" | "edit_file" | "write_file" | "run_command" | "system_action" | "list_directory" | "grep" | "glob" | "check" | "eval_code" | "auto_test" | "codegraph" | "use_skill" | "save_memory" | "mcp_call" | "delegate_task" | "delegate_batch" | "finish",
     "path": "ruta/relativa/archivo",
     "startLine": 1,
     "endLine": 120,
     "oldText": "fragmento exacto actual a reemplazar (para edit_file)",
     "newText": "nuevo fragmento de reemplazo (para edit_file)",
     "content": "contenido completo del archivo en UTF-8 (solo para crear archivos nuevos con write_file)",
-    "command": "comando terminal a ejecutar",
+    "command": "comando terminal a ejecutar (run_command o system_action)",
+    "reason": "explicación clara para el usuario de qué instalará o cambiará en el equipo (para system_action)",
     "pattern": "patrón regex (grep) o glob (glob)",
     "code": "código ejecutable con assertions para probar en sandbox (eval_code)",
     "language": "typescript | javascript | python | php",
@@ -1034,8 +1046,9 @@ HERRAMIENTAS DISPONIBLES:
 6. "read_file": Lee archivos de código fuente existentes. Para archivos largos, usa "startLine" y "endLine" (1-indexed) para leer solo el bloque que necesitas.
 7. "edit_file": ⚡ PREFERIDO PARA MODIFICAR ARCHIVOS EXISTENTES: Reemplaza un bloque exacto único ("oldText" → "newText") sin reescribir todo el archivo. Mucho más rápido y seguro que write_file.
 8. "write_file": Crea archivos nuevos o sobrescribe archivos pequeños completos (sin "// TODO"). Para editar archivos existentes grandes usa SIEMPRE "edit_file".
-9. "run_command": Ejecuta comandos de terminal (pruebas, npm, git, compiladores).
-10. "grep": Busca coincidencias de un patrón regex en los archivos (usa "pattern"; "path" opcional).
+9. "run_command": Ejecuta comandos de terminal dentro del proyecto (pruebas, npm, git, compiladores).
+10. "system_action": 🛠️ INSTALACIONES Y CAMBIOS EN EL EQUIPO (CON PERMISO OBLIGATORIO): Usa esta herramienta cuando necesites instalar software o paquetes globales (winget, choco, scoop, pip, npm -g, etc.) o modificar configuración del equipo (ej. PATH). Barhel pedirá confirmación explícita al usuario SIEMPRE antes de ejecutarlo. Incluye "command" y "reason" explicando claramente qué hará.
+11. "grep": Busca coincidencias de un patrón regex en los archivos (usa "pattern"; "path" opcional).
 11. "glob": Lista archivos/entradas por patrón glob (usa "pattern"; "path" opcional).
 12. "check": Ejecuta el chequeo del proyecto (typecheck → lint → build, el primero disponible).
 13. "delegate_task": Delega UNA tarea secundaria a un worker (${workersListStr}).

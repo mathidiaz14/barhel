@@ -11,6 +11,7 @@ export declare class OpenRouterDriver extends BaseDriver {
     private isStreamingActive;
     private customApiKey?;
     private customModel?;
+    private messages;
     constructor(customConfig?: Partial<ProviderConfig>, options?: {
         apiKey?: string;
         model?: string;
@@ -18,6 +19,7 @@ export declare class OpenRouterDriver extends BaseDriver {
     getApiKey(): string;
     getModel(): string;
     init(headless?: boolean, initialChatUrl?: string): Promise<void>;
+    ensureChatPage(targetChatUrl?: string): Promise<void>;
     isStreaming(): Promise<boolean>;
     stopGeneration(): Promise<boolean>;
     close(): Promise<void>;

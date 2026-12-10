@@ -93,12 +93,12 @@ export class BaseDriver {
                         '-NoProfile',
                         '-Command',
                         `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | ForEach-Object { $_.ProcessId }`,
-                    ]);
+                    ], { windowsHide: true });
                     const pids = stdout.trim().split(/\s+/).filter((p) => p.length > 0);
                     if (pids.length > 0) {
                         // taskkill /F /T mata el árbol completo de procesos (hijos incluidos)
                         for (const pid of pids) {
-                            await execFileAsync('taskkill.exe', ['/F', '/T', '/PID', pid]).catch(() => { });
+                            await execFileAsync('taskkill.exe', ['/F', '/T', '/PID', pid], { windowsHide: true }).catch(() => { });
                         }
                         logger.warn(`${pids.length} procesos de navegador finalizados.`);
                     }

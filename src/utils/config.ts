@@ -113,10 +113,11 @@ export class ConfigManager {
     });
 
     const newConfig: BarhelConfig = {
+      ...(currentConfig || {}),
       leader,
       workers,
       autonomousDefault: currentConfig?.autonomousDefault ?? false,
-      maxIterations: currentConfig?.maxIterations ?? 25,
+      maxIterations: currentConfig?.maxIterations ?? 60,
       commandPolicies: currentConfig?.commandPolicies,
       fallbackOrder: currentConfig?.fallbackOrder,
       autoSummarize: currentConfig?.autoSummarize ?? true,

@@ -12,6 +12,7 @@ export declare class FreeLLMAPIDriver extends BaseDriver {
     private customBaseUrl?;
     private customApiKey?;
     private customModel?;
+    private messages;
     constructor(customConfig?: Partial<ProviderConfig>, options?: {
         baseUrl?: string;
         apiKey?: string;
@@ -21,9 +22,11 @@ export declare class FreeLLMAPIDriver extends BaseDriver {
     getApiKey(): string;
     getModel(): string;
     init(headless?: boolean, initialChatUrl?: string): Promise<void>;
+    ensureChatPage(targetChatUrl?: string): Promise<void>;
     isStreaming(): Promise<boolean>;
     stopGeneration(): Promise<boolean>;
     close(): Promise<void>;
+    private buildBoundedMessages;
     sendMessage(prompt: string, onChunk?: (chunk: string) => void): Promise<string>;
     verifyHealth(testPing?: boolean): Promise<DriverHealthReport>;
 }

@@ -26,6 +26,7 @@ export class SnapshotManager {
                     cwd: workdir,
                     encoding: 'utf-8',
                     stdio: ['ignore', 'pipe', 'ignore'],
+                    windowsHide: true,
                 });
             }
             catch {
@@ -119,12 +120,13 @@ export class SnapshotManager {
             if (!fs.existsSync(snapDir))
                 return false;
             logger.info(`Restaurando checkpoint ${safeId}...`);
-            execFileSync('git', ['checkout', '--', '.'], { cwd: workdir, stdio: 'ignore' });
+            execFileSync('git', ['checkout', '--', '.'], { cwd: workdir, stdio: 'ignore', windowsHide: true });
             const patchPath = path.join(snapDir, 'changes.patch');
             if (fs.existsSync(patchPath)) {
                 execFileSync('git', ['apply', '--ignore-whitespace', '--whitespace=nowarn', patchPath], {
                     cwd: workdir,
                     stdio: 'ignore',
+                    windowsHide: true,
                 });
             }
             logger.success(`Checkpoint ${safeId} restaurado correctamente.`);
@@ -141,7 +143,7 @@ export class SnapshotManager {
             return this.restoreById(workdir, list[0].id);
         }
         try {
-            execFileSync('git', ['checkout', '--', '.'], { cwd: workdir, stdio: 'ignore' });
+            execFileSync('git', ['checkout', '--', '.'], { cwd: workdir, stdio: 'ignore', windowsHide: true });
             logger.success('Rollback completado. Archivos modificados revertidos al último commit.');
             return true;
         }

@@ -46,6 +46,7 @@ export class SessionManager {
                     action: context.action,
                     path: context.path,
                     command: context.command,
+                    reason: context.reason,
                     diff: context.diff ? this.stripAnsi(context.diff) : undefined,
                 });
             });
@@ -666,7 +667,7 @@ export class SessionManager {
             if (!fs.existsSync(sessionDir)) {
                 return { ok: false, output: '', message: 'No hay sesiones existentes para exportar.' };
             }
-            execSync(`tar -czf "${targetFile}" -C "${parentDir}" "${dirName}"`);
+            execSync(`tar -czf "${targetFile}" -C "${parentDir}" "${dirName}"`, { windowsHide: true });
             return { ok: true, output: `Copia de seguridad exportada con éxito en:\n${targetFile}` };
         }
         catch (err) {
@@ -687,7 +688,7 @@ export class SessionManager {
                 return { ok: false, output: '', message: `El archivo no existe: ${targetFile}` };
             }
             fs.mkdirSync(parentDir, { recursive: true });
-            execSync(`tar -xzf "${targetFile}" -C "${parentDir}"`);
+            execSync(`tar -xzf "${targetFile}" -C "${parentDir}"`, { windowsHide: true });
             return { ok: true, output: 'Sesiones e historial restaurados con éxito.' };
         }
         catch (err) {

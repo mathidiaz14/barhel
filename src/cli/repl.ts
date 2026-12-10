@@ -25,7 +25,7 @@ function openInBrowser(url: string): void {
   try {
     const platform = process.platform;
     if (platform === 'win32') {
-      execSync(`start "" "${url}"`);
+      execSync(`start "" "${url}"`, { windowsHide: true });
     } else if (platform === 'darwin') {
       execSync(`open "${url}"`);
     } else {
@@ -587,7 +587,7 @@ export async function startInteractiveChat(options: CLIOptions = {}): Promise<vo
             console.log(pc.red('No hay sesiones existentes para exportar.'));
             break;
           }
-          execSync(`tar -czf "${targetFile}" -C "${parentDir}" "${dirName}"`);
+          execSync(`tar -czf "${targetFile}" -C "${parentDir}" "${dirName}"`, { windowsHide: true });
           console.log(pc.green(`Copia de seguridad exportada con éxito en: ${targetFile}\n`));
         } catch (err) {
           console.log(pc.red(`Error al exportar la copia de seguridad: ${err}`));
@@ -611,7 +611,7 @@ export async function startInteractiveChat(options: CLIOptions = {}): Promise<vo
             break;
           }
           fs.mkdirSync(parentDir, { recursive: true });
-          execSync(`tar -xzf "${targetFile}" -C "${parentDir}"`);
+          execSync(`tar -xzf "${targetFile}" -C "${parentDir}"`, { windowsHide: true });
           console.log(pc.green(`Sesiones e historial importados con éxito.\n`));
         } catch (err) {
           console.log(pc.red(`Error al importar la copia de seguridad: ${err}`));

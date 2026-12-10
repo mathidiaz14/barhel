@@ -1,0 +1,888 @@
+diff --git a/dist/src/web/public/app.js b/dist/src/web/public/app.js
+index 66802c7..e59b232 100644
+--- a/dist/src/web/public/app.js
++++ b/dist/src/web/public/app.js
+@@ -1,7 +1,7 @@
+ // Barhel Web Client (Vanilla JS - Rich Interactive UI & Command Palette)
+ 
+ const $ = (sel) => document.querySelector(sel);
+-const $$ = (sel) => document.querySelectorAll(sel);
++const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+ 
+ const state = {
+   currentSessionId: null,
+@@ -273,19 +273,42 @@ function handleEvent(msg) {
+ }
+ 
+ // ─────── Transcript Rendering ───────
++function isNearBottom(threshold = 160) {
++  const t = $('#transcript');
++  if (!t) return true;
++  return t.scrollHeight - t.scrollTop - t.clientHeight <= threshold;
++}
++
++function updateScrollBottomBtn() {
++  const btn = $('#btn-scroll-bottom');
++  if (!btn) return;
++  btn.classList.toggle('visible', !isNearBottom(120));
++}
++
+ function addEntry(html, className = '') {
+   const t = $('#transcript');
++  const shouldStick = isNearBottom(160);
+   const div = document.createElement('div');
+   div.className = `chat-entry ${className}`.trim();
+   div.innerHTML = html;
+   t.appendChild(div);
+-  scrollToBottom();
++  if (shouldStick) {
++    scrollToBottom();
++  } else {
++    updateScrollBottomBtn();
++  }
+   return div;
+ }
+ 
+-function scrollToBottom() {
++function scrollToBottom(smooth = false) {
+   const t = $('#transcript');
+-  t.scrollTop = t.scrollHeight;
++  if (!t) return;
++  if (smooth) {
++    t.scrollTo({ top: t.scrollHeight, behavior: 'smooth' });
++  } else {
++    t.scrollTop = t.scrollHeight;
++  }
++  updateScrollBottomBtn();
+ }
+ 
+ function clearTranscript() {
+@@ -493,10 +516,10 @@ function renderFinish(payload) {
+   $('#current-stream-bubble')?.remove();
+   const raw = payload.summary || 'El agente ha finalizado todas las operaciones requeridas.';
+   const entry = addEntry(`
+-    < div class= "assistant-header" >
++    <div class="assistant-header">
+       <span class="assistant-badge"><span class="assistant-dot"></span>Barhel</span>
+       <button class="btn-copy-code" title="Copiar respuesta">Copiar</button>
+-    </div >
++    </div>
+     <div class="md-content">${formatMarkdown(raw)}</div>
+   `, 'finish');
+ 
+@@ -513,36 +536,35 @@ function renderConfirmRequest(sessionId, payload) {
+   const confirmId = payload.confirmId;
+   if (!confirmId) return;
+   const title = payload.action === 'run_command'
+-    ? `¿Ejecutar comando: ${payload.command || ''} ? `
++    ? `¿Ejecutar comando: ${payload.command || ''}?`
+     : (payload.action === 'edit_file'
+-      ? `¿Aplicar edición en ${payload.path || ''} ? `
+-      : `¿Escribir archivo ${payload.path || ''} ? `);
++      ? `¿Aplicar edición en ${payload.path || ''}?`
++      : `¿Escribir archivo ${payload.path || ''}?`);
+ 
+   const diffHtml = payload.diff
+-    ? `< pre style = "margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;" > ${escapeHtml(payload.diff)
+-    }</pre > `
++    ? `<pre style="margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;">${escapeHtml(payload.diff)}</pre>`
+     : '';
+ 
+   const entry = addEntry(`
+-  < div style = "display:flex;flex-direction:column;gap:8px;width:100%;" >
++    <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+       <div style="font-weight:700;color:var(--yellow);">⚠ Confirmación requerida</div>
+       <div style="font-size:13px;">${escapeHtml(title)}</div>
+       ${diffHtml}
+-<div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
+-  <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
+-  <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
+-</div>
+-    </div >
++      <div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
++        <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
++        <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
++      </div>
++    </div>
+   `, 'system warn');
+   entry.dataset.confirmId = confirmId;
+ 
+   const sendDecision = async (approved) => {
+     const actionsEl = entry.querySelector('.confirm-actions');
+     if (actionsEl) {
+-      actionsEl.innerHTML = `< span style = "font-size:12px;color:var(--text-muted);" > ${approved ? '✓ Aprobado' : '✖ Rechazado'}</span > `;
++      actionsEl.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">${approved ? '✓ Aprobado' : '✖ Rechazado'}</span>`;
+     }
+     try {
+-      await fetch(`/ api / session / ${encodeURIComponent(sessionId)}/confirm`, {
++      await fetch(`/api/session/${encodeURIComponent(sessionId)}/confirm`, {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         body: JSON.stringify({ confirmId, approved }),
+@@ -1194,7 +1216,7 @@ window.startLoginForProvider = async function (provider) {
+ async function runDoctorDiagnostic() {
+   const container = $('#doctor-results');
+   if (!container) return;
+-  container.innerHTML = '<div class="loading-spinner">Inspeccionando estado de proveedores y sesiones web...</div>';
++  container.innerHTML = '<div class="loading-spinner">Inspeccionando estado de proveedores…</div>';
+ 
+   const { data } = await api('/api/doctor');
+   const status = data.status || {};
+@@ -1204,67 +1226,75 @@ async function runDoctorDiagnostic() {
+   const hasConnected = data.hasConnected || connectedCount > 0;
+   const allConnected = data.allConnected || (total > 0 && connectedCount === total);
+ 
+-  let cardsHtml = '';
+-  if (providers.length > 0) {
+-    for (const p of providers) {
+-      const ok = p.connected;
+-      cardsHtml += `
+-        <div class="doctor-card ${ok ? 'ok' : 'err'}">
+-          <div class="doctor-header">
+-            <span class="doctor-name">${escapeHtml(p.name)} <code style="font-size:12px;font-weight:400;color:var(--text-muted)">[${escapeHtml(p.id)}]</code></span>
+-            <span class="tag-pill ${ok ? 'tag-mode-auto' : 'tag-mode-plan'}">${ok ? '✔ Conectado y Operativo' : '✖ Requiere Login'}</span>
+-          </div>
+-          <div class="doctor-grid">
+-            <div>Sesión Web: <strong>${ok ? '✔ Sesión activa lista' : '✖ Sin sesión guardada'}</strong></div>
+-            <div>Archivos de estado: <strong>${p.fileCount || 0} archivos</strong></div>
+-            <div>Ruta perfil: <code style="font-size:10.5px;">${escapeHtml(p.path || '')}</code></div>
+-            <div>Protección Anti-Bot: <strong style="color:var(--green)">✔ Bypass Ready</strong></div>
++  const apiProviders = new Set(['openrouter', 'freellmapi', 'ollama', 'api']);
++
++  const list = providers.length > 0
++    ? providers
++    : Object.entries(status).map(([id, info]) => ({
++        id,
++        name: id.toUpperCase(),
++        connected: Boolean(info.exists && info.fileCount > 0),
++        fileCount: info.fileCount || 0,
++        path: info.path || '',
++      }));
++
++  const cardsHtml = list.map((p) => {
++    const ok = Boolean(p.connected);
++    const isApi = apiProviders.has(p.id);
++    const shortPath = (p.path || '').split(/[\\/]/).filter(Boolean).slice(-2).join('/') || '—';
++
++    return `
++      <div class="doctor-card ${ok ? 'ok' : 'err'}">
++        <div class="doctor-header">
++          <div class="doctor-title-wrap">
++            <span class="doctor-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
++            <span class="doctor-id">${escapeHtml(p.id)}</span>
+           </div>
+-          ${!ok ? `
+-            <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);display:flex;justify-content:space-between;align-items:center;">
+-              <span style="font-size:11.5px;color:var(--text-muted)">Inicia sesión para habilitar este proveedor como Líder o Worker.</span>
+-              <button class="btn-tool highlight" style="font-size:11px;padding:4px 10px;" onclick="window.startLoginForProvider('${escapeHtml(p.id)}')">Iniciar Sesión</button>
+-            </div>
+-          ` : ''}
++          <span class="sc-status ${ok ? 'running' : 'offline'}">${ok ? 'Conectado' : 'Sin sesión'}</span>
+         </div>
+-      `;
+-    }
+-  } else {
+-    for (const [provider, info] of Object.entries(status)) {
+-      const ok = info.exists && info.fileCount > 0;
+-      cardsHtml += `
+-        <div class="doctor-card ${ok ? 'ok' : 'err'}">
+-          <div class="doctor-header">
+-            <span class="doctor-name">${escapeHtml(provider.toUpperCase())}</span>
+-            <span class="tag-pill ${ok ? 'tag-mode-auto' : 'tag-mode-plan'}">${ok ? '✔ Conectado' : '✖ Requiere Login'}</span>
++
++        <div class="doctor-meta">
++          <div class="doctor-meta-row">
++            <span>Tipo</span>
++            <span>${isApi ? 'API directa' : 'Sesión web'}</span>
++          </div>
++          <div class="doctor-meta-row">
++            <span>Archivos</span>
++            <span class="mono">${p.fileCount || 0}</span>
+           </div>
+-          <div class="doctor-grid">
+-            <div>Sesión Web: <strong>${ok ? '✔ Válida' : '✖ No detectada'}</strong></div>
+-            <div>Archivos de estado: <strong>${info.fileCount || 0} archivos</strong></div>
+-            <div>Ruta perfil: <code style="font-size:11px;">${escapeHtml(info.path || '')}</code></div>
+-            <div>Protección Anti-Bot: <strong style="color:var(--green)">✔ Bypass Ready</strong></div>
++          <div class="doctor-meta-row">
++            <span>Perfil</span>
++            <span class="mono truncate" title="${escapeHtml(p.path || '')}">${escapeHtml(shortPath)}</span>
+           </div>
+         </div>
+-      `;
+-    }
+-  }
+ 
+-  const bannerColor = allConnected ? 'var(--green)' : (hasConnected ? 'var(--cyan)' : 'var(--red)');
+-  const bannerBg = allConnected ? 'rgba(16,185,129,0.1)' : (hasConnected ? 'rgba(56,189,248,0.1)' : 'rgba(244,63,94,0.1)');
++        ${!ok ? `
++          <div class="doctor-card-footer">
++            <button class="btn ${isApi ? 'ghost' : 'primary'}" onclick="${isApi ? "switchView('settings')" : `window.startLoginForProvider('${escapeHtml(p.id)}')`}">
++              ${isApi ? 'Configurar en Ajustes' : 'Iniciar sesión'}
++            </button>
++          </div>
++        ` : ''}
++      </div>
++    `;
++  }).join('');
++
++  const bannerCls = allConnected ? 'ok' : (hasConnected ? 'partial' : 'err');
+   const bannerText = allConnected
+-    ? `✔ Todos los proveedores (${connectedCount}/${total}) están 100% operativos.`
++    ? `Todos los proveedores (${connectedCount}/${total}) están operativos.`
+     : (hasConnected
+-      ? `✔ ${connectedCount} de ${total} proveedores conectados y listos para operar. Los modelos conectados están disponibles como Líder o Workers.`
+-      : `⚠ Ningún proveedor tiene sesión activa. Inicia sesión en al menos un proveedor con /login para comenzar.`);
++      ? `${connectedCount} de ${total} proveedores conectados y listos para usar.`
++      : 'Ningún proveedor tiene sesión activa todavía.');
+ 
+   container.innerHTML = `
+-    <div class="doctor-summary-banner" style="padding:14px 18px;background:${bannerBg};border:1px solid ${bannerColor};border-radius:var(--radius-md);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;">
+-      <div>
+-        <strong style="color:${bannerColor}">${bannerText}</strong>
++    <div class="doctor-summary-banner ${bannerCls}">
++      <div class="doctor-summary-left">
++        <span class="dot ${allConnected || hasConnected ? 'ok' : 'no'}"></span>
++        <span>${bannerText}</span>
+       </div>
+-      <button id="btn-re-doctor" class="btn-tool" style="font-size:11px;padding:4px 10px;">🔄 Re-escanear</button>
++      <button id="btn-re-doctor" class="btn ghost">Re-escanear</button>
+     </div>
+-    ${cardsHtml}
++    <div class="doctor-cards-grid">${cardsHtml}</div>
+   `;
+ 
+   $('#btn-re-doctor')?.addEventListener('click', runDoctorDiagnostic);
+@@ -1605,7 +1635,7 @@ async function loadSettings() {
+           await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/command`, {
+             method: 'POST',
+             body: { command: 'leader', arg: leader },
+-          }).catch(() => {});
++          }).catch(() => { });
+         }
+         showToast('Configuración guardada con éxito', 'success');
+         if (msgEl) {
+@@ -2536,6 +2566,13 @@ function initLayoutToggles() {
+       });
+     });
+   }
++  const transcriptEl = $('#transcript');
++  const scrollBtn = $('#btn-scroll-bottom');
++  if (transcriptEl && scrollBtn) {
++    transcriptEl.addEventListener('scroll', updateScrollBottomBtn, { passive: true });
++    scrollBtn.addEventListener('click', () => scrollToBottom(true));
++  }
++
+   const btnNotify = $('#btn-toggle-notify');
+   if (btnNotify) {
+     const syncNotifyBtn = (on) => {
+diff --git a/dist/src/web/public/styles.css b/dist/src/web/public/styles.css
+index 5fcc0bd..74a4bf9 100644
+--- a/dist/src/web/public/styles.css
++++ b/dist/src/web/public/styles.css
+@@ -618,20 +618,28 @@ code {
+ 
+ .scroll-bottom-btn {
+   position: absolute;
+-  right: 20px;
++  left: 50%;
++  transform: translateX(-50%);
+   bottom: 14px;
+-  width: 32px;
+-  height: 32px;
++  width: 34px;
++  height: 34px;
+   border-radius: 50%;
+   border: 1px solid var(--border-strong);
+   background: var(--bg-elevated);
+   color: var(--text-primary);
++  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+   cursor: pointer;
+   display: none;
+   align-items: center;
+   justify-content: center;
+-  font-size: 14px;
+-  z-index: 5;
++  font-size: 15px;
++  z-index: 10;
++  transition: background 0.12s ease, border-color 0.12s ease;
++}
++
++.scroll-bottom-btn:hover {
++  background: var(--bg-hover);
++  border-color: var(--accent);
+ }
+ 
+ .scroll-bottom-btn.visible {
+@@ -1724,30 +1732,121 @@ code {
+   color: var(--text-muted);
+ }
+ 
++.doctor-cards-grid {
++  display: grid;
++  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
++  gap: 10px;
++}
++
+ .doctor-header {
+   display: flex;
+-  align-items: center;
++  align-items: flex-start;
+   justify-content: space-between;
+   gap: 8px;
+ }
+ 
++.doctor-title-wrap {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  min-width: 0;
++}
++
++.doctor-title-wrap .doctor-name {
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.doctor-id {
++  font-family: var(--font-mono);
++  font-size: 11px;
++  color: var(--text-muted);
++}
++
++.sc-status.offline {
++  background: var(--red-soft);
++  color: #fca5a5;
++}
++
++.doctor-meta {
++  display: flex;
++  flex-direction: column;
++  gap: 5px;
++  padding-top: 6px;
++  border-top: 1px solid var(--border);
++  font-size: 12px;
++}
++
++.doctor-meta-row {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 10px;
++  color: var(--text-secondary);
++}
++
++.doctor-meta-row > span:first-child {
++  color: var(--text-muted);
++  flex-shrink: 0;
++}
++
++.doctor-meta-row .mono {
++  font-family: var(--font-mono);
++  font-size: 11px;
++}
++
++.doctor-meta-row .truncate {
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  min-width: 0;
++}
++
++.doctor-card-footer {
++  margin-top: auto;
++  padding-top: 8px;
++  border-top: 1px solid var(--border);
++  display: flex;
++  justify-content: flex-end;
++}
++
+ .doctor-card.ok {
+-  border-color: rgba(34, 197, 94, 0.25);
++  border-color: rgba(34, 197, 94, 0.22);
+ }
+ 
+ .doctor-card.err {
+-  border-color: rgba(239, 68, 68, 0.25);
++  border-color: var(--border);
+ }
+ 
+ .doctor-summary-banner {
+-  padding: 12px 14px;
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++  padding: 12px 16px;
+   border-radius: var(--radius-md);
+   background: var(--bg-surface);
+-  border: 1px solid var(--border);
+-  margin-bottom: 12px;
++  border: 1px solid var(--border-strong);
++  margin-bottom: 14px;
+   font-size: 13px;
+ }
+ 
++.doctor-summary-banner.ok {
++  border-color: rgba(34, 197, 94, 0.35);
++}
++
++.doctor-summary-banner.err {
++  border-color: rgba(239, 68, 68, 0.35);
++}
++
++.doctor-summary-left {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  font-weight: 500;
++}
++
+ .dot {
+   display: inline-block;
+   width: 7px;
+diff --git a/src/web/public/app.js b/src/web/public/app.js
+index 66802c7..e59b232 100644
+--- a/src/web/public/app.js
++++ b/src/web/public/app.js
+@@ -1,7 +1,7 @@
+ // Barhel Web Client (Vanilla JS - Rich Interactive UI & Command Palette)
+ 
+ const $ = (sel) => document.querySelector(sel);
+-const $$ = (sel) => document.querySelectorAll(sel);
++const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+ 
+ const state = {
+   currentSessionId: null,
+@@ -273,19 +273,42 @@ function handleEvent(msg) {
+ }
+ 
+ // ─────── Transcript Rendering ───────
++function isNearBottom(threshold = 160) {
++  const t = $('#transcript');
++  if (!t) return true;
++  return t.scrollHeight - t.scrollTop - t.clientHeight <= threshold;
++}
++
++function updateScrollBottomBtn() {
++  const btn = $('#btn-scroll-bottom');
++  if (!btn) return;
++  btn.classList.toggle('visible', !isNearBottom(120));
++}
++
+ function addEntry(html, className = '') {
+   const t = $('#transcript');
++  const shouldStick = isNearBottom(160);
+   const div = document.createElement('div');
+   div.className = `chat-entry ${className}`.trim();
+   div.innerHTML = html;
+   t.appendChild(div);
+-  scrollToBottom();
++  if (shouldStick) {
++    scrollToBottom();
++  } else {
++    updateScrollBottomBtn();
++  }
+   return div;
+ }
+ 
+-function scrollToBottom() {
++function scrollToBottom(smooth = false) {
+   const t = $('#transcript');
+-  t.scrollTop = t.scrollHeight;
++  if (!t) return;
++  if (smooth) {
++    t.scrollTo({ top: t.scrollHeight, behavior: 'smooth' });
++  } else {
++    t.scrollTop = t.scrollHeight;
++  }
++  updateScrollBottomBtn();
+ }
+ 
+ function clearTranscript() {
+@@ -493,10 +516,10 @@ function renderFinish(payload) {
+   $('#current-stream-bubble')?.remove();
+   const raw = payload.summary || 'El agente ha finalizado todas las operaciones requeridas.';
+   const entry = addEntry(`
+-    < div class= "assistant-header" >
++    <div class="assistant-header">
+       <span class="assistant-badge"><span class="assistant-dot"></span>Barhel</span>
+       <button class="btn-copy-code" title="Copiar respuesta">Copiar</button>
+-    </div >
++    </div>
+     <div class="md-content">${formatMarkdown(raw)}</div>
+   `, 'finish');
+ 
+@@ -513,36 +536,35 @@ function renderConfirmRequest(sessionId, payload) {
+   const confirmId = payload.confirmId;
+   if (!confirmId) return;
+   const title = payload.action === 'run_command'
+-    ? `¿Ejecutar comando: ${payload.command || ''} ? `
++    ? `¿Ejecutar comando: ${payload.command || ''}?`
+     : (payload.action === 'edit_file'
+-      ? `¿Aplicar edición en ${payload.path || ''} ? `
+-      : `¿Escribir archivo ${payload.path || ''} ? `);
++      ? `¿Aplicar edición en ${payload.path || ''}?`
++      : `¿Escribir archivo ${payload.path || ''}?`);
+ 
+   const diffHtml = payload.diff
+-    ? `< pre style = "margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;" > ${escapeHtml(payload.diff)
+-    }</pre > `
++    ? `<pre style="margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;">${escapeHtml(payload.diff)}</pre>`
+     : '';
+ 
+   const entry = addEntry(`
+-  < div style = "display:flex;flex-direction:column;gap:8px;width:100%;" >
++    <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+       <div style="font-weight:700;color:var(--yellow);">⚠ Confirmación requerida</div>
+       <div style="font-size:13px;">${escapeHtml(title)}</div>
+       ${diffHtml}
+-<div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
+-  <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
+-  <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
+-</div>
+-    </div >
++      <div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
++        <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
++        <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
++      </div>
++    </div>
+   `, 'system warn');
+   entry.dataset.confirmId = confirmId;
+ 
+   const sendDecision = async (approved) => {
+     const actionsEl = entry.querySelector('.confirm-actions');
+     if (actionsEl) {
+-      actionsEl.innerHTML = `< span style = "font-size:12px;color:var(--text-muted);" > ${approved ? '✓ Aprobado' : '✖ Rechazado'}</span > `;
++      actionsEl.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">${approved ? '✓ Aprobado' : '✖ Rechazado'}</span>`;
+     }
+     try {
+-      await fetch(`/ api / session / ${encodeURIComponent(sessionId)}/confirm`, {
++      await fetch(`/api/session/${encodeURIComponent(sessionId)}/confirm`, {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         body: JSON.stringify({ confirmId, approved }),
+@@ -1194,7 +1216,7 @@ window.startLoginForProvider = async function (provider) {
+ async function runDoctorDiagnostic() {
+   const container = $('#doctor-results');
+   if (!container) return;
+-  container.innerHTML = '<div class="loading-spinner">Inspeccionando estado de proveedores y sesiones web...</div>';
++  container.innerHTML = '<div class="loading-spinner">Inspeccionando estado de proveedores…</div>';
+ 
+   const { data } = await api('/api/doctor');
+   const status = data.status || {};
+@@ -1204,67 +1226,75 @@ async function runDoctorDiagnostic() {
+   const hasConnected = data.hasConnected || connectedCount > 0;
+   const allConnected = data.allConnected || (total > 0 && connectedCount === total);
+ 
+-  let cardsHtml = '';
+-  if (providers.length > 0) {
+-    for (const p of providers) {
+-      const ok = p.connected;
+-      cardsHtml += `
+-        <div class="doctor-card ${ok ? 'ok' : 'err'}">
+-          <div class="doctor-header">
+-            <span class="doctor-name">${escapeHtml(p.name)} <code style="font-size:12px;font-weight:400;color:var(--text-muted)">[${escapeHtml(p.id)}]</code></span>
+-            <span class="tag-pill ${ok ? 'tag-mode-auto' : 'tag-mode-plan'}">${ok ? '✔ Conectado y Operativo' : '✖ Requiere Login'}</span>
+-          </div>
+-          <div class="doctor-grid">
+-            <div>Sesión Web: <strong>${ok ? '✔ Sesión activa lista' : '✖ Sin sesión guardada'}</strong></div>
+-            <div>Archivos de estado: <strong>${p.fileCount || 0} archivos</strong></div>
+-            <div>Ruta perfil: <code style="font-size:10.5px;">${escapeHtml(p.path || '')}</code></div>
+-            <div>Protección Anti-Bot: <strong style="color:var(--green)">✔ Bypass Ready</strong></div>
++  const apiProviders = new Set(['openrouter', 'freellmapi', 'ollama', 'api']);
++
++  const list = providers.length > 0
++    ? providers
++    : Object.entries(status).map(([id, info]) => ({
++        id,
++        name: id.toUpperCase(),
++        connected: Boolean(info.exists && info.fileCount > 0),
++        fileCount: info.fileCount || 0,
++        path: info.path || '',
++      }));
++
++  const cardsHtml = list.map((p) => {
++    const ok = Boolean(p.connected);
++    const isApi = apiProviders.has(p.id);
++    const shortPath = (p.path || '').split(/[\\/]/).filter(Boolean).slice(-2).join('/') || '—';
++
++    return `
++      <div class="doctor-card ${ok ? 'ok' : 'err'}">
++        <div class="doctor-header">
++          <div class="doctor-title-wrap">
++            <span class="doctor-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
++            <span class="doctor-id">${escapeHtml(p.id)}</span>
+           </div>
+-          ${!ok ? `
+-            <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);display:flex;justify-content:space-between;align-items:center;">
+-              <span style="font-size:11.5px;color:var(--text-muted)">Inicia sesión para habilitar este proveedor como Líder o Worker.</span>
+-              <button class="btn-tool highlight" style="font-size:11px;padding:4px 10px;" onclick="window.startLoginForProvider('${escapeHtml(p.id)}')">Iniciar Sesión</button>
+-            </div>
+-          ` : ''}
++          <span class="sc-status ${ok ? 'running' : 'offline'}">${ok ? 'Conectado' : 'Sin sesión'}</span>
+         </div>
+-      `;
+-    }
+-  } else {
+-    for (const [provider, info] of Object.entries(status)) {
+-      const ok = info.exists && info.fileCount > 0;
+-      cardsHtml += `
+-        <div class="doctor-card ${ok ? 'ok' : 'err'}">
+-          <div class="doctor-header">
+-            <span class="doctor-name">${escapeHtml(provider.toUpperCase())}</span>
+-            <span class="tag-pill ${ok ? 'tag-mode-auto' : 'tag-mode-plan'}">${ok ? '✔ Conectado' : '✖ Requiere Login'}</span>
++
++        <div class="doctor-meta">
++          <div class="doctor-meta-row">
++            <span>Tipo</span>
++            <span>${isApi ? 'API directa' : 'Sesión web'}</span>
++          </div>
++          <div class="doctor-meta-row">
++            <span>Archivos</span>
++            <span class="mono">${p.fileCount || 0}</span>
+           </div>
+-          <div class="doctor-grid">
+-            <div>Sesión Web: <strong>${ok ? '✔ Válida' : '✖ No detectada'}</strong></div>
+-            <div>Archivos de estado: <strong>${info.fileCount || 0} archivos</strong></div>
+-            <div>Ruta perfil: <code style="font-size:11px;">${escapeHtml(info.path || '')}</code></div>
+-            <div>Protección Anti-Bot: <strong style="color:var(--green)">✔ Bypass Ready</strong></div>
++          <div class="doctor-meta-row">
++            <span>Perfil</span>
++            <span class="mono truncate" title="${escapeHtml(p.path || '')}">${escapeHtml(shortPath)}</span>
+           </div>
+         </div>
+-      `;
+-    }
+-  }
+ 
+-  const bannerColor = allConnected ? 'var(--green)' : (hasConnected ? 'var(--cyan)' : 'var(--red)');
+-  const bannerBg = allConnected ? 'rgba(16,185,129,0.1)' : (hasConnected ? 'rgba(56,189,248,0.1)' : 'rgba(244,63,94,0.1)');
++        ${!ok ? `
++          <div class="doctor-card-footer">
++            <button class="btn ${isApi ? 'ghost' : 'primary'}" onclick="${isApi ? "switchView('settings')" : `window.startLoginForProvider('${escapeHtml(p.id)}')`}">
++              ${isApi ? 'Configurar en Ajustes' : 'Iniciar sesión'}
++            </button>
++          </div>
++        ` : ''}
++      </div>
++    `;
++  }).join('');
++
++  const bannerCls = allConnected ? 'ok' : (hasConnected ? 'partial' : 'err');
+   const bannerText = allConnected
+-    ? `✔ Todos los proveedores (${connectedCount}/${total}) están 100% operativos.`
++    ? `Todos los proveedores (${connectedCount}/${total}) están operativos.`
+     : (hasConnected
+-      ? `✔ ${connectedCount} de ${total} proveedores conectados y listos para operar. Los modelos conectados están disponibles como Líder o Workers.`
+-      : `⚠ Ningún proveedor tiene sesión activa. Inicia sesión en al menos un proveedor con /login para comenzar.`);
++      ? `${connectedCount} de ${total} proveedores conectados y listos para usar.`
++      : 'Ningún proveedor tiene sesión activa todavía.');
+ 
+   container.innerHTML = `
+-    <div class="doctor-summary-banner" style="padding:14px 18px;background:${bannerBg};border:1px solid ${bannerColor};border-radius:var(--radius-md);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;">
+-      <div>
+-        <strong style="color:${bannerColor}">${bannerText}</strong>
++    <div class="doctor-summary-banner ${bannerCls}">
++      <div class="doctor-summary-left">
++        <span class="dot ${allConnected || hasConnected ? 'ok' : 'no'}"></span>
++        <span>${bannerText}</span>
+       </div>
+-      <button id="btn-re-doctor" class="btn-tool" style="font-size:11px;padding:4px 10px;">🔄 Re-escanear</button>
++      <button id="btn-re-doctor" class="btn ghost">Re-escanear</button>
+     </div>
+-    ${cardsHtml}
++    <div class="doctor-cards-grid">${cardsHtml}</div>
+   `;
+ 
+   $('#btn-re-doctor')?.addEventListener('click', runDoctorDiagnostic);
+@@ -1605,7 +1635,7 @@ async function loadSettings() {
+           await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/command`, {
+             method: 'POST',
+             body: { command: 'leader', arg: leader },
+-          }).catch(() => {});
++          }).catch(() => { });
+         }
+         showToast('Configuración guardada con éxito', 'success');
+         if (msgEl) {
+@@ -2536,6 +2566,13 @@ function initLayoutToggles() {
+       });
+     });
+   }
++  const transcriptEl = $('#transcript');
++  const scrollBtn = $('#btn-scroll-bottom');
++  if (transcriptEl && scrollBtn) {
++    transcriptEl.addEventListener('scroll', updateScrollBottomBtn, { passive: true });
++    scrollBtn.addEventListener('click', () => scrollToBottom(true));
++  }
++
+   const btnNotify = $('#btn-toggle-notify');
+   if (btnNotify) {
+     const syncNotifyBtn = (on) => {
+diff --git a/src/web/public/styles.css b/src/web/public/styles.css
+index 5fcc0bd..74a4bf9 100644
+--- a/src/web/public/styles.css
++++ b/src/web/public/styles.css
+@@ -618,20 +618,28 @@ code {
+ 
+ .scroll-bottom-btn {
+   position: absolute;
+-  right: 20px;
++  left: 50%;
++  transform: translateX(-50%);
+   bottom: 14px;
+-  width: 32px;
+-  height: 32px;
++  width: 34px;
++  height: 34px;
+   border-radius: 50%;
+   border: 1px solid var(--border-strong);
+   background: var(--bg-elevated);
+   color: var(--text-primary);
++  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+   cursor: pointer;
+   display: none;
+   align-items: center;
+   justify-content: center;
+-  font-size: 14px;
+-  z-index: 5;
++  font-size: 15px;
++  z-index: 10;
++  transition: background 0.12s ease, border-color 0.12s ease;
++}
++
++.scroll-bottom-btn:hover {
++  background: var(--bg-hover);
++  border-color: var(--accent);
+ }
+ 
+ .scroll-bottom-btn.visible {
+@@ -1724,30 +1732,121 @@ code {
+   color: var(--text-muted);
+ }
+ 
++.doctor-cards-grid {
++  display: grid;
++  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
++  gap: 10px;
++}
++
+ .doctor-header {
+   display: flex;
+-  align-items: center;
++  align-items: flex-start;
+   justify-content: space-between;
+   gap: 8px;
+ }
+ 
++.doctor-title-wrap {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  min-width: 0;
++}
++
++.doctor-title-wrap .doctor-name {
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.doctor-id {
++  font-family: var(--font-mono);
++  font-size: 11px;
++  color: var(--text-muted);
++}
++
++.sc-status.offline {
++  background: var(--red-soft);
++  color: #fca5a5;
++}
++
++.doctor-meta {
++  display: flex;
++  flex-direction: column;
++  gap: 5px;
++  padding-top: 6px;
++  border-top: 1px solid var(--border);
++  font-size: 12px;
++}
++
++.doctor-meta-row {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 10px;
++  color: var(--text-secondary);
++}
++
++.doctor-meta-row > span:first-child {
++  color: var(--text-muted);
++  flex-shrink: 0;
++}
++
++.doctor-meta-row .mono {
++  font-family: var(--font-mono);
++  font-size: 11px;
++}
++
++.doctor-meta-row .truncate {
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  min-width: 0;
++}
++
++.doctor-card-footer {
++  margin-top: auto;
++  padding-top: 8px;
++  border-top: 1px solid var(--border);
++  display: flex;
++  justify-content: flex-end;
++}
++
+ .doctor-card.ok {
+-  border-color: rgba(34, 197, 94, 0.25);
++  border-color: rgba(34, 197, 94, 0.22);
+ }
+ 
+ .doctor-card.err {
+-  border-color: rgba(239, 68, 68, 0.25);
++  border-color: var(--border);
+ }
+ 
+ .doctor-summary-banner {
+-  padding: 12px 14px;
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++  padding: 12px 16px;
+   border-radius: var(--radius-md);
+   background: var(--bg-surface);
+-  border: 1px solid var(--border);
+-  margin-bottom: 12px;
++  border: 1px solid var(--border-strong);
++  margin-bottom: 14px;
+   font-size: 13px;
+ }
+ 
++.doctor-summary-banner.ok {
++  border-color: rgba(34, 197, 94, 0.35);
++}
++
++.doctor-summary-banner.err {
++  border-color: rgba(239, 68, 68, 0.35);
++}
++
++.doctor-summary-left {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  font-weight: 500;
++}
++
+ .dot {
+   display: inline-block;
+   width: 7px;

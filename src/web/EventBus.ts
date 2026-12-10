@@ -53,6 +53,7 @@ export interface BusEventPayload {
   confirmId?: string;
   action?: string;
   command?: string;
+  reason?: string;
   diff?: string;
   approved?: boolean;
 }

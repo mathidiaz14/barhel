@@ -16,8 +16,8 @@ $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">${esc(
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Barhel').Show($toast)
 `.trim();
-            spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-                detached: true,
+            spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript], {
+                detached: false,
                 stdio: 'ignore',
                 windowsHide: true,
             }).unref();

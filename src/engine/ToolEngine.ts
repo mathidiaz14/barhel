@@ -19,9 +19,10 @@ export interface CommandPolicy {
 }
 
 export interface ConfirmContext {
-  action: 'write_file' | 'edit_file' | 'run_command';
+  action: 'write_file' | 'edit_file' | 'run_command' | 'system_action';
   path?: string;
   command?: string;
+  reason?: string;
   diff?: string | null;
 }
 
@@ -139,6 +140,9 @@ export class ToolEngine {
 
         case 'run_command':
           return await this.runCommandWithConfirmation(action.command!);
+
+        case 'system_action':
+          return await this.runSystemAction(action.command!, action.reason);
 
         case 'list_directory':
           return await this.listDirectory(action.path || '.');
@@ -454,13 +458,16 @@ export class ToolEngine {
       };
     }
 
+    const isSystemChange = this.isSystemModifyingCommand(command);
     const allowPattern = this.policies.allow.find((p) => this.matchesPolicy(command, p));
-    const needsConfirm = !this.autonomous && !allowPattern;
+    const needsConfirm = isSystemChange || (!this.autonomous && !allowPattern);
 
     if (needsConfirm) {
-      const promptText = `¿Ejecutar comando en terminal [${pc.cyan(command)}]?`;
+      const promptText = isSystemChange
+        ? `⚠️ Cambio en el sistema / instalación [${pc.yellow(command)}]. ¿Autorizas ejecutarlo?`
+        : `¿Ejecutar comando en terminal [${pc.cyan(command)}]?`;
       const allowed = await this.requestUserConfirmation(promptText, {
-        action: 'run_command',
+        action: isSystemChange ? 'system_action' : 'run_command',
         command,
       });
       if (!allowed) {
@@ -494,6 +501,82 @@ export class ToolEngine {
     return {
       success: result.ok,
       output: result.combined || (result.ok ? '(Comando ejecutado con salida vacía)' : '(Sin salida)'),
+      error: result.ok ? undefined : result.raw,
+    };
+  }
+
+  private isSystemModifyingCommand(command: string): boolean {
+    const patterns = [
+      /\bwinget\s+(?:install|uninstall|upgrade)\b/i,
+      /\bchoco\s+(?:install|uninstall|upgrade)\b/i,
+      /\bscoop\s+(?:install|uninstall|update)\b/i,
+      /\bnpm\s+(?:install|i|uninstall)\s+.*(?:-g|--global)\b/i,
+      /\bpip3?\s+(?:install|uninstall)\b/i,
+      /\b(?:apt|apt-get|dnf|yum|pacman|brew)\s+(?:install|remove|upgrade)\b/i,
+      /\bsetx\b/i,
+      /SetEnvironmentVariable/i,
+      /\bmsiexec\b/i,
+    ];
+    return patterns.some((re) => re.test(command));
+  }
+
+  /**
+   * Ejecuta instalaciones o cambios en el sistema solicitando SIEMPRE permiso explícito al usuario
+   * (incluso cuando el modo autónomo está activado).
+   */
+  private async runSystemAction(command: string, reason?: string): Promise<ToolResult> {
+    if (this.planOnly) {
+      return {
+        success: true,
+        output: `[PLAN] Solicitaría permiso para acción de sistema: ${command}${reason ? ` (${reason})` : ''}`,
+      };
+    }
+
+    const deniedPattern = this.policies.deny.find((p) => this.matchesPolicy(command, p));
+    if (deniedPattern) {
+      logger.warn(`Acción de sistema bloqueada por política de seguridad: "${command}"`);
+      return {
+        success: false,
+        output: `Acción bloqueada por la política de seguridad de Barhel: "${command}"`,
+        error: `Comando denegado por política (patrón "${deniedPattern}")`,
+      };
+    }
+
+    const header = reason
+      ? `⚠️ Acción en el equipo (${reason})\nComando: ${pc.yellow(command)}\n¿Autorizas ejecutarlo?`
+      : `⚠️ Acción en el equipo: [${pc.yellow(command)}]\n¿Autorizas ejecutarlo?`;
+
+    const allowed = await this.requestUserConfirmation(header, {
+      action: 'system_action',
+      command,
+      reason,
+    });
+
+    if (!allowed) {
+      return {
+        success: false,
+        output: `El usuario denegó el permiso para la acción de sistema: "${command}".`,
+        error: 'Permiso denegado por el usuario.',
+      };
+    }
+
+    console.log(pc.yellow(`  ┌─ Acción de sistema aprobada: ${command} ─────────────────────`));
+    const result = await execAsync(command, {
+      cwd: this.workdir,
+      timeoutMs: 300000, // 5 minutos para instaladores (winget, pip, npm -g)
+      onChunk: (chunk) => {
+        for (const line of chunk.split('\n')) {
+          if (line.trim().length > 0) {
+            console.log(`  ${pc.gray('│')} ${pc.dim(line)}`);
+          }
+        }
+      },
+    });
+    console.log(pc.yellow(`  └───────────────────────────────────────────────────────────────\n`));
+
+    return {
+      success: result.ok,
+      output: result.combined || (result.ok ? '(Acción de sistema completada)' : '(Sin salida)'),
       error: result.ok ? undefined : result.raw,
     };
   }

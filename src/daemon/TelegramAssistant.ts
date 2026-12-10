@@ -485,11 +485,12 @@ ${userMessage}`;
   }
 
   public extractControlAction(raw: string): { cleanReply: string; action: ControlAction | null } {
-    const match = raw.match(/\[\[BARHEL_ACTION:(\{[\s\S]*?\})\]\]/);
+    const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const match = withoutThink.match(/\[\[BARHEL_ACTION:(\{[\s\S]*?\})\]\]/);
     if (!match) {
-      return { cleanReply: raw.trim(), action: null };
+      return { cleanReply: withoutThink, action: null };
     }
-    const cleanReply = raw.replace(match[0], '').trim();
+    const cleanReply = withoutThink.replace(match[0], '').trim();
     try {
       const parsed = JSON.parse(match[1]) as ControlAction;
       return { cleanReply, action: parsed };

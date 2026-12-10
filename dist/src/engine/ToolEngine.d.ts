@@ -7,9 +7,10 @@ export interface CommandPolicy {
     allow: string[];
 }
 export interface ConfirmContext {
-    action: 'write_file' | 'edit_file' | 'run_command';
+    action: 'write_file' | 'edit_file' | 'run_command' | 'system_action';
     path?: string;
     command?: string;
+    reason?: string;
     diff?: string | null;
 }
 export type ConfirmHandler = (question: string, context: ConfirmContext) => Promise<boolean>;
@@ -59,6 +60,12 @@ export declare class ToolEngine {
      * Orden de seguridad: DENYLIST (bloqueo siempre) → ALLOWLIST (sin confirmación) → confirmación.
      */
     private runCommandWithConfirmation;
+    private isSystemModifyingCommand;
+    /**
+     * Ejecuta instalaciones o cambios en el sistema solicitando SIEMPRE permiso explícito al usuario
+     * (incluso cuando el modo autónomo está activado).
+     */
+    private runSystemAction;
     private matchesPolicy;
     /**
      * Lista archivos del directorio excluyendo carpetas pesadas

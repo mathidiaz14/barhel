@@ -287,3 +287,46 @@ test('confirmHandler personalizado permite aprobar o rechazar sin stdin', async 
     fs.rmSync(wd, { recursive: true, force: true });
   }
 });
+
+test('system_action solicita permiso SIEMPRE incluso en modo autónomo y respeta denylist', async () => {
+  const wd = makeWorkdir();
+  try {
+    // autonomous = true, pero system_action DEBE pedir confirmación
+    const engine = new ToolEngine(wd, true);
+    let asked = false;
+    let capturedAction = '';
+    engine.setConfirmHandler(async (_q, ctx) => {
+      asked = true;
+      capturedAction = ctx.action;
+      return false;
+    });
+
+    const denied = await engine.execute({
+      type: 'system_action',
+      command: 'echo instalando',
+      reason: 'Instalar Python 3.13',
+    });
+    assert.equal(asked, true);
+    assert.equal(capturedAction, 'system_action');
+    assert.equal(denied.success, false);
+
+    // Si el usuario aprueba, se ejecuta normalmente
+    engine.setConfirmHandler(async () => true);
+    const ok = await engine.execute({
+      type: 'system_action',
+      command: 'echo ok_sistema',
+      reason: 'Prueba aprobada',
+    });
+    assert.equal(ok.success, true);
+    assert.match(ok.output, /ok_sistema/);
+
+    // Comandos destructivos siguen bloqueados por denylist
+    const blocked = await engine.execute({
+      type: 'system_action',
+      command: 'rm -rf /',
+    });
+    assert.equal(blocked.success, false);
+  } finally {
+    fs.rmSync(wd, { recursive: true, force: true });
+  }
+});

@@ -12,6 +12,7 @@ export type ActionType =
   | 'write_file'
   | 'edit_file'
   | 'run_command'
+  | 'system_action'
   | 'list_directory'
   | 'grep'
   | 'glob'
@@ -55,6 +56,7 @@ export interface ActionPayload {
   server?: string;
   tool?: string;
   args?: Record<string, unknown>;
+  reason?: string;
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'failed';

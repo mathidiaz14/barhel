@@ -13,6 +13,10 @@ export declare class ResponseParser {
      */
     static parse(rawText: string): ParseResult;
     /**
+     * Extrae objetos JSON balanceados de un texto libre (evita fallar si hay `{...}` previos en prosa o razonamiento)
+     */
+    private static extractBestJsonObject;
+    /**
      * Sanitiza barras invertidas no escapadas (comunes en rutas de Windows como C:\laragon\...).
      * El lookbehind negativo evita tocar escapes JSON ya válidos (\\, \n, \t, \uXXXX, ...).
      */
@@ -21,6 +25,7 @@ export declare class ResponseParser {
      * Valida la estructura requerida del protocolo ReAct
      */
     private static validateSchema;
+    private static normalizeActionObject;
     private static validateSingleAction;
     /**
      * Intenta reparar problemas comunes de formato JSON generados por LLMs

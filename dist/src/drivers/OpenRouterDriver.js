@@ -30,6 +30,7 @@ export class OpenRouterDriver extends BaseDriver {
     isStreamingActive = false;
     customApiKey;
     customModel;
+    messages = [];
     constructor(customConfig, options) {
         super({ ...OPENROUTER_CONFIG, ...customConfig });
         this.customApiKey = options?.apiKey;
@@ -51,6 +52,11 @@ export class OpenRouterDriver extends BaseDriver {
     }
     async init(headless = true, initialChatUrl) {
         this.isInitialized = true;
+    }
+    async ensureChatPage(targetChatUrl) {
+        if (!targetChatUrl) {
+            this.messages = [];
+        }
     }
     async isStreaming() {
         return this.isStreamingActive;
@@ -74,6 +80,10 @@ export class OpenRouterDriver extends BaseDriver {
             throw new Error('Falta la API Key de OpenRouter. Configúrala en la sección Configuración de la web o con la variable de entorno OPENROUTER_API_KEY. Obtén una gratis en https://openrouter.ai/keys');
         }
         const model = this.getModel();
+        this.messages.push({ role: 'user', content: prompt });
+        if (this.messages.length > 40) {
+            this.messages = [this.messages[0], ...this.messages.slice(-39)];
+        }
         this.isStreamingActive = true;
         this.activeController = new AbortController();
         try {
@@ -87,7 +97,7 @@ export class OpenRouterDriver extends BaseDriver {
                 },
                 body: JSON.stringify({
                     model,
-                    messages: [{ role: 'user', content: prompt }],
+                    messages: this.messages,
                     stream: true,
                 }),
                 signal: this.activeController.signal,
@@ -110,6 +120,7 @@ export class OpenRouterDriver extends BaseDriver {
             const reader = response.body.getReader();
             const decoder = new TextDecoder('utf-8');
             let fullText = '';
+            let reasoningFallback = '';
             let buffer = '';
             while (true) {
                 const { done, value } = await reader.read();
@@ -128,11 +139,15 @@ export class OpenRouterDriver extends BaseDriver {
                     try {
                         const data = JSON.parse(dataStr);
                         const delta = data.choices?.[0]?.delta;
-                        const content = delta?.content || delta?.reasoning || '';
+                        const content = delta?.content || '';
+                        const reasoning = delta?.reasoning || delta?.reasoning_content || '';
                         if (content) {
                             fullText += content;
                             if (onChunk)
-                                onChunk(fullText);
+                                onChunk(content);
+                        }
+                        else if (reasoning) {
+                            reasoningFallback += reasoning;
                         }
                     }
                     catch {
@@ -140,9 +155,14 @@ export class OpenRouterDriver extends BaseDriver {
                     }
                 }
             }
-            return fullText;
+            const finalOut = (fullText || reasoningFallback).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+            if (finalOut) {
+                this.messages.push({ role: 'assistant', content: finalOut });
+            }
+            return finalOut;
         }
         catch (err) {
+            this.messages.pop();
             if (err.name === 'AbortError') {
                 return 'Turno interrumpido por el usuario.';
             }

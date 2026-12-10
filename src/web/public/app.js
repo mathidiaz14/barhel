@@ -1,7 +1,7 @@
 // Barhel Web Client (Vanilla JS - Rich Interactive UI & Command Palette)
 
 const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => document.querySelectorAll(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const state = {
   currentSessionId: null,
@@ -273,19 +273,42 @@ function handleEvent(msg) {
 }
 
 // ─────── Transcript Rendering ───────
+function isNearBottom(threshold = 160) {
+  const t = $('#transcript');
+  if (!t) return true;
+  return t.scrollHeight - t.scrollTop - t.clientHeight <= threshold;
+}
+
+function updateScrollBottomBtn() {
+  const btn = $('#btn-scroll-bottom');
+  if (!btn) return;
+  btn.classList.toggle('visible', !isNearBottom(120));
+}
+
 function addEntry(html, className = '') {
   const t = $('#transcript');
+  const shouldStick = isNearBottom(160);
   const div = document.createElement('div');
   div.className = `chat-entry ${className}`.trim();
   div.innerHTML = html;
   t.appendChild(div);
-  scrollToBottom();
+  if (shouldStick) {
+    scrollToBottom();
+  } else {
+    updateScrollBottomBtn();
+  }
   return div;
 }
 
-function scrollToBottom() {
+function scrollToBottom(smooth = false) {
   const t = $('#transcript');
-  t.scrollTop = t.scrollHeight;
+  if (!t) return;
+  if (smooth) {
+    t.scrollTo({ top: t.scrollHeight, behavior: 'smooth' });
+  } else {
+    t.scrollTop = t.scrollHeight;
+  }
+  updateScrollBottomBtn();
 }
 
 function clearTranscript() {
@@ -294,13 +317,24 @@ function clearTranscript() {
 
 function renderUserTurn(prompt) {
   const esc = formatMarkdown(prompt);
-  addEntry(`
+  const entry = addEntry(`
     <div class="user-header">
       <div class="user-avatar">👤</div>
       <span>TÚ</span>
+      <button class="btn-resend-msg" title="Volver a enviar este mensaje" aria-label="Volver a enviar">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>
+      </button>
     </div>
     <div class="user-text">${esc}</div>
   `, 'user');
+
+  const resendBtn = entry.querySelector('.btn-resend-msg');
+  if (resendBtn) {
+    resendBtn.addEventListener('click', () => {
+      if (!prompt || !String(prompt).trim()) return;
+      sendTurn(String(prompt));
+    });
+  }
 }
 
 function renderSystem(level, message) {
@@ -388,6 +422,8 @@ function renderAction(payload) {
       icon = '📂'; label = 'Glob'; target = `"${d.path || '.'}/**/*"`; break;
     case 'run_command':
       icon = '💻'; label = 'Run'; target = `$ ${d.command || ''}`; break;
+    case 'system_action':
+      icon = '🛠️'; label = 'System'; target = `${d.command || ''}`; break;
     case 'delegate_task':
       icon = '👥'; label = `Delegate [${(d.agent || 'worker').toUpperCase()}]`; target = `"${(d.prompt || '').slice(0, 70)}..."`; break;
     case 'delegate_batch':
@@ -493,10 +529,10 @@ function renderFinish(payload) {
   $('#current-stream-bubble')?.remove();
   const raw = payload.summary || 'El agente ha finalizado todas las operaciones requeridas.';
   const entry = addEntry(`
-    < div class= "assistant-header" >
+    <div class="assistant-header">
       <span class="assistant-badge"><span class="assistant-dot"></span>Barhel</span>
       <button class="btn-copy-code" title="Copiar respuesta">Copiar</button>
-    </div >
+    </div>
     <div class="md-content">${formatMarkdown(raw)}</div>
   `, 'finish');
 
@@ -512,37 +548,45 @@ function renderFinish(payload) {
 function renderConfirmRequest(sessionId, payload) {
   const confirmId = payload.confirmId;
   if (!confirmId) return;
-  const title = payload.action === 'run_command'
-    ? `¿Ejecutar comando: ${payload.command || ''} ? `
-    : (payload.action === 'edit_file'
-      ? `¿Aplicar edición en ${payload.path || ''} ? `
-      : `¿Escribir archivo ${payload.path || ''} ? `);
+  const isSys = payload.action === 'system_action';
+  const heading = isSys ? '⚠ Permiso de sistema requerido' : '⚠ Confirmación requerida';
+  const title = isSys
+    ? (payload.reason ? `${payload.reason}` : 'Instalación o cambio en el equipo')
+    : (payload.action === 'run_command'
+      ? `¿Ejecutar comando: ${payload.command || ''}?`
+      : (payload.action === 'edit_file'
+        ? `¿Aplicar edición en ${payload.path || ''}?`
+        : `¿Escribir archivo ${payload.path || ''}?`));
+
+  const cmdHtml = isSys && payload.command
+    ? `<pre style="margin-top:4px;padding:8px 10px;background:var(--bg-canvas);border:1px solid var(--border);border-radius:6px;font-size:12px;overflow:auto;"><code>${escapeHtml(payload.command)}</code></pre>`
+    : '';
 
   const diffHtml = payload.diff
-    ? `< pre style = "margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;" > ${escapeHtml(payload.diff)
-    }</pre > `
+    ? `<pre style="margin-top:8px;max-height:220px;overflow:auto;font-size:11.5px;">${escapeHtml(payload.diff)}</pre>`
     : '';
 
   const entry = addEntry(`
-  < div style = "display:flex;flex-direction:column;gap:8px;width:100%;" >
-      <div style="font-weight:700;color:var(--yellow);">⚠ Confirmación requerida</div>
+    <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+      <div style="font-weight:700;color:var(--yellow);">${heading}</div>
       <div style="font-size:13px;">${escapeHtml(title)}</div>
+      ${cmdHtml}
       ${diffHtml}
-<div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
-  <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
-  <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
-</div>
-    </div >
+      <div class="confirm-actions" style="display:flex;gap:8px;margin-top:4px;">
+        <button class="btn-confirm-approve" style="padding:6px 12px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;font-weight:600;">✓ Aprobar</button>
+        <button class="btn-confirm-reject" style="padding:6px 12px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-weight:600;">✖ Rechazar</button>
+      </div>
+    </div>
   `, 'system warn');
   entry.dataset.confirmId = confirmId;
 
   const sendDecision = async (approved) => {
     const actionsEl = entry.querySelector('.confirm-actions');
     if (actionsEl) {
-      actionsEl.innerHTML = `< span style = "font-size:12px;color:var(--text-muted);" > ${approved ? '✓ Aprobado' : '✖ Rechazado'}</span > `;
+      actionsEl.innerHTML = `<span style="font-size:12px;color:var(--text-muted);">${approved ? '✓ Aprobado' : '✖ Rechazado'}</span>`;
     }
     try {
-      await fetch(`/ api / session / ${encodeURIComponent(sessionId)}/confirm`, {
+      await fetch(`/api/session/${encodeURIComponent(sessionId)}/confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirmId, approved }),
@@ -1194,7 +1238,7 @@ window.startLoginForProvider = async function (provider) {
 async function runDoctorDiagnostic() {
   const container = $('#doctor-results');
   if (!container) return;
-  container.innerHTML = '<div class="loading-spinner">Inspeccionando estado de proveedores y sesiones web...</div>';
+  container.innerHTML = '<div class="loading-spinner">Inspeccionando estado de proveedores…</div>';
 
   const { data } = await api('/api/doctor');
   const status = data.status || {};
@@ -1204,67 +1248,75 @@ async function runDoctorDiagnostic() {
   const hasConnected = data.hasConnected || connectedCount > 0;
   const allConnected = data.allConnected || (total > 0 && connectedCount === total);
 
-  let cardsHtml = '';
-  if (providers.length > 0) {
-    for (const p of providers) {
-      const ok = p.connected;
-      cardsHtml += `
-        <div class="doctor-card ${ok ? 'ok' : 'err'}">
-          <div class="doctor-header">
-            <span class="doctor-name">${escapeHtml(p.name)} <code style="font-size:12px;font-weight:400;color:var(--text-muted)">[${escapeHtml(p.id)}]</code></span>
-            <span class="tag-pill ${ok ? 'tag-mode-auto' : 'tag-mode-plan'}">${ok ? '✔ Conectado y Operativo' : '✖ Requiere Login'}</span>
-          </div>
-          <div class="doctor-grid">
-            <div>Sesión Web: <strong>${ok ? '✔ Sesión activa lista' : '✖ Sin sesión guardada'}</strong></div>
-            <div>Archivos de estado: <strong>${p.fileCount || 0} archivos</strong></div>
-            <div>Ruta perfil: <code style="font-size:10.5px;">${escapeHtml(p.path || '')}</code></div>
-            <div>Protección Anti-Bot: <strong style="color:var(--green)">✔ Bypass Ready</strong></div>
-          </div>
-          ${!ok ? `
-            <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);display:flex;justify-content:space-between;align-items:center;">
-              <span style="font-size:11.5px;color:var(--text-muted)">Inicia sesión para habilitar este proveedor como Líder o Worker.</span>
-              <button class="btn-tool highlight" style="font-size:11px;padding:4px 10px;" onclick="window.startLoginForProvider('${escapeHtml(p.id)}')">Iniciar Sesión</button>
-            </div>
-          ` : ''}
-        </div>
-      `;
-    }
-  } else {
-    for (const [provider, info] of Object.entries(status)) {
-      const ok = info.exists && info.fileCount > 0;
-      cardsHtml += `
-        <div class="doctor-card ${ok ? 'ok' : 'err'}">
-          <div class="doctor-header">
-            <span class="doctor-name">${escapeHtml(provider.toUpperCase())}</span>
-            <span class="tag-pill ${ok ? 'tag-mode-auto' : 'tag-mode-plan'}">${ok ? '✔ Conectado' : '✖ Requiere Login'}</span>
-          </div>
-          <div class="doctor-grid">
-            <div>Sesión Web: <strong>${ok ? '✔ Válida' : '✖ No detectada'}</strong></div>
-            <div>Archivos de estado: <strong>${info.fileCount || 0} archivos</strong></div>
-            <div>Ruta perfil: <code style="font-size:11px;">${escapeHtml(info.path || '')}</code></div>
-            <div>Protección Anti-Bot: <strong style="color:var(--green)">✔ Bypass Ready</strong></div>
-          </div>
-        </div>
-      `;
-    }
-  }
+  const apiProviders = new Set(['openrouter', 'freellmapi', 'ollama', 'api']);
 
-  const bannerColor = allConnected ? 'var(--green)' : (hasConnected ? 'var(--cyan)' : 'var(--red)');
-  const bannerBg = allConnected ? 'rgba(16,185,129,0.1)' : (hasConnected ? 'rgba(56,189,248,0.1)' : 'rgba(244,63,94,0.1)');
+  const list = providers.length > 0
+    ? providers
+    : Object.entries(status).map(([id, info]) => ({
+      id,
+      name: id.toUpperCase(),
+      connected: Boolean(info.exists && info.fileCount > 0),
+      fileCount: info.fileCount || 0,
+      path: info.path || '',
+    }));
+
+  const cardsHtml = list.map((p) => {
+    const ok = Boolean(p.connected);
+    const isApi = apiProviders.has(p.id);
+    const shortPath = (p.path || '').split(/[\\/]/).filter(Boolean).slice(-2).join('/') || '—';
+
+    return `
+      <div class="doctor-card ${ok ? 'ok' : 'err'}">
+        <div class="doctor-header">
+          <div class="doctor-title-wrap">
+            <span class="doctor-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+            <span class="doctor-id">${escapeHtml(p.id)}</span>
+          </div>
+          <span class="sc-status ${ok ? 'running' : 'offline'}">${ok ? 'Conectado' : 'Sin sesión'}</span>
+        </div>
+
+        <div class="doctor-meta">
+          <div class="doctor-meta-row">
+            <span>Tipo</span>
+            <span>${isApi ? 'API directa' : 'Sesión web'}</span>
+          </div>
+          <div class="doctor-meta-row">
+            <span>Archivos</span>
+            <span class="mono">${p.fileCount || 0}</span>
+          </div>
+          <div class="doctor-meta-row">
+            <span>Perfil</span>
+            <span class="mono truncate" title="${escapeHtml(p.path || '')}">${escapeHtml(shortPath)}</span>
+          </div>
+        </div>
+
+        ${!ok ? `
+          <div class="doctor-card-footer">
+            <button class="btn ${isApi ? 'ghost' : 'primary'}" onclick="${isApi ? "switchView('settings')" : `window.startLoginForProvider('${escapeHtml(p.id)}')`}">
+              ${isApi ? 'Configurar en Ajustes' : 'Iniciar sesión'}
+            </button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }).join('');
+
+  const bannerCls = allConnected ? 'ok' : (hasConnected ? 'partial' : 'err');
   const bannerText = allConnected
-    ? `✔ Todos los proveedores (${connectedCount}/${total}) están 100% operativos.`
+    ? `Todos los proveedores (${connectedCount}/${total}) están operativos.`
     : (hasConnected
-      ? `✔ ${connectedCount} de ${total} proveedores conectados y listos para operar. Los modelos conectados están disponibles como Líder o Workers.`
-      : `⚠ Ningún proveedor tiene sesión activa. Inicia sesión en al menos un proveedor con /login para comenzar.`);
+      ? `${connectedCount} de ${total} proveedores conectados y listos para usar.`
+      : 'Ningún proveedor tiene sesión activa todavía.');
 
   container.innerHTML = `
-    <div class="doctor-summary-banner" style="padding:14px 18px;background:${bannerBg};border:1px solid ${bannerColor};border-radius:var(--radius-md);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;">
-      <div>
-        <strong style="color:${bannerColor}">${bannerText}</strong>
+    <div class="doctor-summary-banner ${bannerCls}">
+      <div class="doctor-summary-left">
+        <span class="dot ${allConnected || hasConnected ? 'ok' : 'no'}"></span>
+        <span>${bannerText}</span>
       </div>
-      <button id="btn-re-doctor" class="btn-tool" style="font-size:11px;padding:4px 10px;">🔄 Re-escanear</button>
+      <button id="btn-re-doctor" class="btn ghost">Re-escanear</button>
     </div>
-    ${cardsHtml}
+    <div class="doctor-cards-grid">${cardsHtml}</div>
   `;
 
   $('#btn-re-doctor')?.addEventListener('click', runDoctorDiagnostic);
@@ -1605,7 +1657,7 @@ async function loadSettings() {
           await api(`/api/session/${encodeURIComponent(state.currentSessionId)}/command`, {
             method: 'POST',
             body: { command: 'leader', arg: leader },
-          }).catch(() => {});
+          }).catch(() => { });
         }
         showToast('Configuración guardada con éxito', 'success');
         if (msgEl) {
@@ -2070,15 +2122,209 @@ function init() {
     }
   });
 
-  // Change Workdir Modal & Click handlers
-  const openWorkdirModal = () => {
-    const currentPath = $('#sys-workdir')?.textContent || '';
-    if ($('#workdir-path-input')) {
-      $('#workdir-path-input').value = currentPath;
+  // Change Workdir Modal (Explorador visual de carpetas)
+  const wbState = {
+    current: '',
+    parent: null,
+    dirs: [],
+    loading: false,
+  };
+
+  const renderWorkdirList = () => {
+    const listEl = $('#wb-list');
+    if (!listEl) return;
+    const filter = ($('#wb-filter-input')?.value || '').trim().toLowerCase();
+    const filtered = filter
+      ? wbState.dirs.filter((d) => d.name.toLowerCase().includes(filter))
+      : wbState.dirs;
+
+    listEl.innerHTML = '';
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'wb-empty';
+      empty.textContent = filter
+        ? `No hay carpetas que coincidan con "${filter}".`
+        : 'No hay subcarpetas aquí. Puedes seleccionar esta carpeta directamente.';
+      listEl.appendChild(empty);
+      return;
     }
+
+    const frag = document.createDocumentFragment();
+    for (const dir of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-row';
+      btn.title = dir.path;
+
+      const left = document.createElement('span');
+      left.className = 'wb-row-left';
+
+      const icon = document.createElement('span');
+      icon.className = 'wb-row-icon';
+      icon.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>';
+
+      const name = document.createElement('span');
+      name.className = 'wb-row-name';
+      name.textContent = dir.name;
+
+      left.appendChild(icon);
+      left.appendChild(name);
+
+      const right = document.createElement('span');
+      right.className = 'wb-row-right';
+
+      if (dir.isGit) {
+        const badge = document.createElement('span');
+        badge.className = 'tag-pill';
+        badge.textContent = 'git';
+        right.appendChild(badge);
+      }
+
+      const arrow = document.createElement('span');
+      arrow.className = 'wb-row-arrow';
+      arrow.textContent = '›';
+      right.appendChild(arrow);
+
+      btn.appendChild(left);
+      btn.appendChild(right);
+      btn.addEventListener('click', () => browseWorkdir(dir.path));
+      frag.appendChild(btn);
+    }
+    listEl.appendChild(frag);
+  };
+
+  const renderWorkdirBreadcrumbs = (fullPath) => {
+    const el = $('#wb-breadcrumbs');
+    if (!el) return;
+    el.innerHTML = '';
+    if (!fullPath) return;
+
+    const isWindows = /^[A-Za-z]:/.test(fullPath) || fullPath.includes('\\');
+    const sep = isWindows ? '\\' : '/';
+    const rawParts = fullPath.split(/[\\/]+/).filter(Boolean);
+
+    const crumbs = [];
+    if (isWindows) {
+      let acc = '';
+      rawParts.forEach((part, idx) => {
+        if (idx === 0) {
+          acc = part.endsWith(':') ? `${part}\\` : part;
+        } else {
+          acc = acc.endsWith('\\') ? `${acc}${part}` : `${acc}\\${part}`;
+        }
+        crumbs.push({ label: part, path: acc });
+      });
+    } else {
+      crumbs.push({ label: '/', path: '/' });
+      let acc = '';
+      for (const part of rawParts) {
+        acc += `/${part}`;
+        crumbs.push({ label: part, path: acc });
+      }
+    }
+
+    crumbs.forEach((c, idx) => {
+      if (idx > 0) {
+        const sepEl = document.createElement('span');
+        sepEl.className = 'wb-crumb-sep';
+        sepEl.textContent = sep;
+        el.appendChild(sepEl);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-crumb' + (idx === crumbs.length - 1 ? ' current' : '');
+      btn.textContent = c.label;
+      btn.title = c.path;
+      btn.addEventListener('click', () => browseWorkdir(c.path));
+      el.appendChild(btn);
+    });
+    el.scrollLeft = el.scrollWidth;
+  };
+
+  const renderWorkdirShortcuts = (shortcuts = [], drives = [], current = '') => {
+    const el = $('#wb-shortcuts');
+    if (!el) return;
+    el.innerHTML = '';
+    const norm = (p) => (p || '').replace(/[\\/]+$/, '').toLowerCase();
+    const curNorm = norm(current);
+
+    for (const s of shortcuts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-pill' + (norm(s.path) === curNorm ? ' active' : '');
+      btn.textContent = s.label;
+      btn.title = s.path;
+      btn.addEventListener('click', () => browseWorkdir(s.path));
+      el.appendChild(btn);
+    }
+
+    for (const d of drives) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-pill drive' + (norm(d) === curNorm ? ' active' : '');
+      btn.textContent = d.replace(/[\\/]$/, '');
+      btn.title = d;
+      btn.addEventListener('click', () => browseWorkdir(d));
+      el.appendChild(btn);
+    }
+  };
+
+  const browseWorkdir = async (dirPath = '') => {
+    const listEl = $('#wb-list');
+    const statusBox = $('#workdir-status');
+    if (statusBox) statusBox.hidden = true;
+    wbState.loading = true;
+    if (listEl) {
+      listEl.innerHTML = '<div class="wb-empty">Cargando carpetas…</div>';
+    }
+
+    const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+    const { data } = await api(`/api/fs/dirs${qs}`);
+    wbState.loading = false;
+
+    if (!data || !data.ok) {
+      if (listEl) {
+        listEl.innerHTML = `<div class="wb-empty">No se pudo leer la carpeta: ${escapeHtml(data?.error || 'Error desconocido')}</div>`;
+      }
+      return;
+    }
+
+    wbState.current = data.current || '';
+    wbState.parent = data.parent || null;
+    wbState.dirs = Array.isArray(data.dirs) ? data.dirs : [];
+
+    const upBtn = $('#wb-up-btn');
+    if (upBtn) upBtn.disabled = !wbState.parent;
+
+    const currentPathEl = $('#wb-current-path');
+    if (currentPathEl) {
+      currentPathEl.textContent = wbState.current;
+      currentPathEl.title = wbState.current;
+    }
+
+    const gitBadge = $('#wb-git-badge');
+    if (gitBadge) gitBadge.hidden = !data.isGitRepo;
+
+    const filterInput = $('#wb-filter-input');
+    if (filterInput) filterInput.value = '';
+
+    renderWorkdirShortcuts(data.shortcuts, data.drives, wbState.current);
+    renderWorkdirBreadcrumbs(wbState.current);
+    renderWorkdirList();
+
+    if (data.error && statusBox) {
+      statusBox.hidden = false;
+      statusBox.textContent = data.error;
+      statusBox.style.color = 'var(--amber)';
+    }
+  };
+
+  const openWorkdirModal = () => {
+    const currentPath = $('#sys-workdir')?.textContent?.trim() || '';
     const statusBox = $('#workdir-status');
     if (statusBox) statusBox.hidden = true;
     openModal('workdir-modal-overlay');
+    browseWorkdir(currentPath);
   };
 
   $('#sys-workdir')?.addEventListener('click', openWorkdirModal);
@@ -2087,9 +2333,17 @@ function init() {
     openWorkdirModal();
   });
 
+  $('#wb-up-btn')?.addEventListener('click', () => {
+    if (wbState.parent) browseWorkdir(wbState.parent);
+  });
+
+  $('#wb-filter-input')?.addEventListener('input', () => {
+    renderWorkdirList();
+  });
+
   const submitChangeWorkdir = async () => {
     if (!state.currentSessionId) return;
-    const newPath = $('#workdir-path-input').value.trim();
+    const newPath = (wbState.current || '').trim();
     if (!newPath) return;
 
     const statusBox = $('#workdir-status');
@@ -2109,7 +2363,8 @@ function init() {
       setTimeout(() => {
         closeModal('workdir-modal-overlay');
         refreshSessionMeta();
-      }, 1000);
+        if (typeof refreshFileTree === 'function') refreshFileTree();
+      }, 450);
     } else {
       statusBox.textContent = `✖ Error: ${data?.error || 'No se pudo cambiar la carpeta'}`;
       statusBox.style.color = 'var(--red)';
@@ -2117,12 +2372,6 @@ function init() {
   };
 
   $('#btn-submit-change-workdir')?.addEventListener('click', submitChangeWorkdir);
-  $('#workdir-path-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submitChangeWorkdir();
-    }
-  });
 
   // Export Session Modal
   $('#btn-export-session')?.addEventListener('click', () => openModal('export-modal-overlay'));
@@ -2536,6 +2785,13 @@ function initLayoutToggles() {
       });
     });
   }
+  const transcriptEl = $('#transcript');
+  const scrollBtn = $('#btn-scroll-bottom');
+  if (transcriptEl && scrollBtn) {
+    transcriptEl.addEventListener('scroll', updateScrollBottomBtn, { passive: true });
+    scrollBtn.addEventListener('click', () => scrollToBottom(true));
+  }
+
   const btnNotify = $('#btn-toggle-notify');
   if (btnNotify) {
     const syncNotifyBtn = (on) => {

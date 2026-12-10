@@ -4,7 +4,7 @@ export interface DelegateTask {
     agent: WorkerAgentType;
     prompt: string;
 }
-export type ActionType = 'read_file' | 'write_file' | 'edit_file' | 'run_command' | 'list_directory' | 'grep' | 'glob' | 'check' | 'eval_code' | 'auto_test' | 'codegraph' | 'use_skill' | 'save_memory' | 'mcp_call' | 'webhook' | 'delegate_task' | 'delegate_batch' | 'finish';
+export type ActionType = 'read_file' | 'write_file' | 'edit_file' | 'run_command' | 'system_action' | 'list_directory' | 'grep' | 'glob' | 'check' | 'eval_code' | 'auto_test' | 'codegraph' | 'use_skill' | 'save_memory' | 'mcp_call' | 'webhook' | 'delegate_task' | 'delegate_batch' | 'finish';
 export interface ActionPayload {
     type: ActionType;
     path?: string;
@@ -33,6 +33,7 @@ export interface ActionPayload {
     server?: string;
     tool?: string;
     args?: Record<string, unknown>;
+    reason?: string;
 }
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 export interface TodoItem {

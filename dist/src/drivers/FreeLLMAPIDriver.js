@@ -30,6 +30,7 @@ export class FreeLLMAPIDriver extends BaseDriver {
     customBaseUrl;
     customApiKey;
     customModel;
+    messages = [];
     constructor(customConfig, options) {
         super({ ...FREELLMAPI_CONFIG, ...customConfig });
         this.customBaseUrl = options?.baseUrl;
@@ -61,6 +62,11 @@ export class FreeLLMAPIDriver extends BaseDriver {
     async init(headless = true, initialChatUrl) {
         this.isInitialized = true;
     }
+    async ensureChatPage(targetChatUrl) {
+        if (!targetChatUrl) {
+            this.messages = [];
+        }
+    }
     async isStreaming() {
         return this.isStreamingActive;
     }
@@ -77,6 +83,51 @@ export class FreeLLMAPIDriver extends BaseDriver {
         await this.stopGeneration();
         this.isInitialized = false;
     }
+    buildBoundedMessages(maxTotalChars = 14000) {
+        // 1. Fusionar mensajes consecutivos del mismo rol (OVH/NVIDIA/Mistral devuelven 400 si hay dos 'user' seguidos)
+        const normalized = [];
+        for (const m of this.messages) {
+            if (normalized.length > 0 && normalized[normalized.length - 1].role === m.role) {
+                normalized[normalized.length - 1] = {
+                    role: m.role,
+                    content: `${normalized[normalized.length - 1].content}\n\n${m.content}`,
+                };
+            }
+            else {
+                normalized.push({ ...m });
+            }
+        }
+        if (normalized.length <= 2)
+            return normalized;
+        // 2. Preservar messages[0] (System Prompt) + últimos mensajes dentro del presupuesto de caracteres
+        const first = normalized[0];
+        const tail = [];
+        let used = first.content.length;
+        for (let i = normalized.length - 1; i >= 1; i--) {
+            const m = normalized[i];
+            if (tail.length === 0) {
+                // Siempre incluir el último mensaje (acotado si supera el presupuesto)
+                const content = m.content.length > maxTotalChars - 2000
+                    ? `${m.content.slice(0, maxTotalChars - 2000)}\n... [truncado por límite de contexto]`
+                    : m.content;
+                tail.unshift({ role: m.role, content });
+                used += content.length;
+            }
+            else if (used + m.content.length <= maxTotalChars) {
+                tail.unshift(m);
+                used += m.content.length;
+            }
+            else {
+                break;
+            }
+        }
+        // Asegurar alternancia limpia tras el primer mensaje
+        const combined = [first, ...tail];
+        if (combined.length >= 2 && combined[1].role === 'user') {
+            combined.splice(1, 0, { role: 'assistant', content: '{"thought":"Continuando contexto.","action":{"type":"check"}}' });
+        }
+        return combined;
+    }
     async sendMessage(prompt, onChunk) {
         const baseUrl = this.getBaseUrl();
         const apiKey = this.getApiKey();
@@ -84,6 +135,11 @@ export class FreeLLMAPIDriver extends BaseDriver {
         const endpoint = baseUrl.endsWith('/v1')
             ? `${baseUrl}/chat/completions`
             : `${baseUrl}/v1/chat/completions`;
+        this.messages.push({ role: 'user', content: prompt });
+        if (this.messages.length > 40) {
+            this.messages = [this.messages[0], ...this.messages.slice(-39)];
+        }
+        const payloadMessages = this.buildBoundedMessages(14000);
         this.isStreamingActive = true;
         this.activeController = new AbortController();
         try {
@@ -98,7 +154,7 @@ export class FreeLLMAPIDriver extends BaseDriver {
                 headers,
                 body: JSON.stringify({
                     model,
-                    messages: [{ role: 'user', content: prompt }],
+                    messages: payloadMessages,
                     stream: true,
                 }),
                 signal: this.activeController.signal,
@@ -121,6 +177,7 @@ export class FreeLLMAPIDriver extends BaseDriver {
             const reader = response.body.getReader();
             const decoder = new TextDecoder('utf-8');
             let fullText = '';
+            let reasoningFallback = '';
             let buffer = '';
             while (true) {
                 const { done, value } = await reader.read();
@@ -139,11 +196,15 @@ export class FreeLLMAPIDriver extends BaseDriver {
                     try {
                         const data = JSON.parse(dataStr);
                         const delta = data.choices?.[0]?.delta;
-                        const content = delta?.content || delta?.reasoning || delta?.reasoning_content || '';
+                        const content = delta?.content || '';
+                        const reasoning = delta?.reasoning || delta?.reasoning_content || '';
                         if (content) {
                             fullText += content;
                             if (onChunk)
-                                onChunk(fullText);
+                                onChunk(content);
+                        }
+                        else if (reasoning) {
+                            reasoningFallback += reasoning;
                         }
                     }
                     catch {
@@ -151,9 +212,14 @@ export class FreeLLMAPIDriver extends BaseDriver {
                     }
                 }
             }
-            return fullText;
+            const finalOut = (fullText || reasoningFallback).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+            if (finalOut) {
+                this.messages.push({ role: 'assistant', content: finalOut });
+            }
+            return finalOut;
         }
         catch (err) {
+            this.messages.pop();
             if (err.name === 'AbortError') {
                 return 'Turno interrumpido por el usuario.';
             }

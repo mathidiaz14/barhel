@@ -105,16 +105,20 @@ export abstract class BaseDriver {
         if (process.platform === 'win32') {
           // Obtener PIDs de procesos Chrome/Edge que usen nuestro directorio de sesión (-like usa wildcards, NO escapar \)
           const escapedDir = sessionDir.replace(/'/g, "''");
-          const { stdout } = await execFileAsync('powershell.exe', [
-            '-NoProfile',
-            '-Command',
-            `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | ForEach-Object { $_.ProcessId }`,
-          ]);
+          const { stdout } = await execFileAsync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-Command',
+              `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | ForEach-Object { $_.ProcessId }`,
+            ],
+            { windowsHide: true }
+          );
           const pids = stdout.trim().split(/\s+/).filter((p: string) => p.length > 0);
           if (pids.length > 0) {
             // taskkill /F /T mata el árbol completo de procesos (hijos incluidos)
             for (const pid of pids) {
-              await execFileAsync('taskkill.exe', ['/F', '/T', '/PID', pid]).catch(() => {});
+              await execFileAsync('taskkill.exe', ['/F', '/T', '/PID', pid], { windowsHide: true }).catch(() => {});
             }
             logger.warn(`${pids.length} procesos de navegador finalizados.`);
           }

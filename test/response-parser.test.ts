@@ -141,3 +141,36 @@ test('soporta actions[] en lote, normaliza action[0] y valida cada paso', () => 
   assert.equal(badItem.success, false);
   assert.match(badItem.error ?? '', /content/i);
 });
+
+test('normaliza alias comunes de LLMs (tool -> type, cmd -> command, file_path -> path, args anidados)', () => {
+  const fromTool = ResponseParser.parse(
+    JSON.stringify({
+      thought: 'ejecutando script',
+      action: { tool: 'run_command', cmd: 'npm test' },
+    })
+  );
+  assert.equal(fromTool.success, true);
+  assert.equal(fromTool.data?.action.type, 'run_command');
+  assert.equal(fromTool.data?.action.command, 'npm test');
+
+  const fromNested = ResponseParser.parse(
+    JSON.stringify({
+      thought: 'editando archivo',
+      action: { name: 'edit_file', args: { file_path: 'src/a.ts', old_text: 'a', new_text: 'b' } },
+    })
+  );
+  assert.equal(fromNested.success, true);
+  assert.equal(fromNested.data?.action.type, 'edit_file');
+  assert.equal(fromNested.data?.action.path, 'src/a.ts');
+  assert.equal(fromNested.data?.action.oldText, 'a');
+  assert.equal(fromNested.data?.action.newText, 'b');
+});
+
+test('extrae el objeto JSON final aunque haya llaves previas en prosa y normaliza type "run" / filtra "comment"', () => {
+  const messy = `We can provide "actions": [{"type":"run","command":"python a.py"}]. Let's do.{ "thought": "Ejecutando script fuzzy", "actions": [ { "type": "run", "command": "python scripts/fuzzy_download.py" }, { "type": "comment", "message": "nota" } ] }`;
+  const res = ResponseParser.parse(messy);
+  assert.equal(res.success, true);
+  assert.equal(res.data?.actions?.length, 1);
+  assert.equal(res.data?.action.type, 'run_command');
+  assert.equal(res.data?.action.command, 'python scripts/fuzzy_download.py');
+});

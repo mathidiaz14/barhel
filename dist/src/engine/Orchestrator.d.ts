@@ -12,6 +12,7 @@ export declare class Orchestrator {
     private currentTodos;
     private isShuttingDown;
     private isInitialized;
+    private hasSentSystemPromptInProcess;
     private turnCount;
     private shutdownPromise;
     private fileWatcher;

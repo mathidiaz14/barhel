@@ -339,6 +339,102 @@ export class WebServer {
         return this.sendJson(res, 200, { ok: true, ...resInit });
       }
 
+      // Explorador de carpetas del equipo para seleccionar workspace sin escribir la ruta
+      if (pathname === '/api/fs/dirs' && method === 'GET') {
+        const requested = url.searchParams.get('path')?.trim();
+        const active = this.sessionManager.getActiveSessions()[0];
+        const fallbackDir = active ? active.workdir : this.workdir;
+        let current = path.resolve(requested || fallbackDir);
+
+        if (!fs.existsSync(current) || !fs.statSync(current).isDirectory()) {
+          current = path.resolve(os.homedir());
+        }
+
+        const parsedRoot = path.parse(current).root;
+        const parent = current !== parsedRoot ? path.dirname(current) : null;
+
+        // Unidades disponibles en Windows
+        const drives: string[] = [];
+        if (process.platform === 'win32') {
+          for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+            const drivePath = `${letter}:\\`;
+            try {
+              if (fs.existsSync(drivePath)) drives.push(drivePath);
+            } catch {
+              // ignorar unidad no accesible
+            }
+          }
+        } else {
+          drives.push('/');
+        }
+
+        // Accesos rápidos útiles
+        const home = os.homedir();
+        const candidateShortcuts = [
+          { label: 'Home', path: home },
+          { label: 'Escritorio', path: path.join(home, 'Desktop') },
+          { label: 'Documentos', path: path.join(home, 'Documents') },
+          { label: 'Proyectos', path: 'C:\\Proyectos' },
+        ];
+        const shortcuts = candidateShortcuts.filter((s) => {
+          try {
+            return fs.existsSync(s.path) && fs.statSync(s.path).isDirectory();
+          } catch {
+            return false;
+          }
+        });
+
+        const hiddenNames = new Set(['$RECYCLE.BIN', 'System Volume Information', 'node_modules', '.git']);
+        const dirs: { name: string; path: string; isGit?: boolean }[] = [];
+        try {
+          const entries = fs.readdirSync(current, { withFileTypes: true });
+          for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            if (hiddenNames.has(entry.name) || entry.name.startsWith('$')) continue;
+            const fullPath = path.join(current, entry.name);
+            let isGit = false;
+            try {
+              isGit = fs.existsSync(path.join(fullPath, '.git'));
+            } catch {
+              // ignorar
+            }
+            dirs.push({ name: entry.name, path: fullPath, isGit });
+          }
+          dirs.sort((a, b) => {
+            if (a.name.startsWith('.') !== b.name.startsWith('.')) {
+              return a.name.startsWith('.') ? 1 : -1;
+            }
+            return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+          });
+        } catch (err: any) {
+          return this.sendJson(res, 200, {
+            ok: true,
+            current,
+            parent,
+            drives,
+            shortcuts,
+            dirs: [],
+            isGitRepo: false,
+            error: `Sin permisos para listar: ${err?.message || err}`,
+          });
+        }
+
+        let isGitRepo = false;
+        try {
+          isGitRepo = fs.existsSync(path.join(current, '.git'));
+        } catch {}
+
+        return this.sendJson(res, 200, {
+          ok: true,
+          current,
+          parent,
+          drives,
+          shortcuts,
+          dirs,
+          isGitRepo,
+        });
+      }
+
       // Archivos (F3.1)
       if (pathname === '/api/files' && method === 'GET') {
         const getTree = (dir: string, depth = 0): any[] => {

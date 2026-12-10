@@ -563,20 +563,38 @@
     </div>
   </div>
 
-  <!-- CHANGE WORKDIR MODAL -->
+  <!-- CHANGE WORKDIR MODAL (EXPLORADOR VISUAL DE CARPETAS) -->
   <div id="workdir-modal-overlay" class="modal-backdrop" hidden>
-    <div class="generic-modal">
+    <div class="generic-modal workdir-modal">
       <div class="modal-header">
-        <div class="modal-title">Cambiar carpeta de trabajo</div>
+        <div class="modal-title">Seleccionar carpeta de trabajo</div>
         <button class="modal-close" data-modal="workdir-modal-overlay">✕</button>
       </div>
-      <div class="modal-body">
-        <p class="modal-desc">Ruta absoluta del proyecto:</p>
-        <input type="text" id="workdir-path-input" class="generic-input" placeholder="C:\Proyectos\mi-proyecto" />
+      <div class="modal-body workdir-browser">
+        <div class="wb-shortcuts" id="wb-shortcuts"></div>
+
+        <div class="wb-toolbar">
+          <button id="wb-up-btn" class="btn ghost wb-up-btn" title="Subir un nivel">↑ Subir</button>
+          <div id="wb-breadcrumbs" class="wb-breadcrumbs"></div>
+        </div>
+
+        <input type="text" id="wb-filter-input" class="generic-input wb-filter" placeholder="Filtrar carpetas en este directorio…" autocomplete="off" />
+
+        <div id="wb-list" class="wb-list">
+          <div class="loading-spinner">Cargando carpetas…</div>
+        </div>
+
+        <div class="wb-selected-bar">
+          <span class="wb-selected-lbl">Carpeta actual:</span>
+          <code id="wb-current-path" class="wb-current-path"></code>
+          <span id="wb-git-badge" class="tag-pill" hidden>git</span>
+        </div>
+
         <div id="workdir-status" class="status-box" hidden></div>
+
         <div class="modal-actions">
           <button class="btn ghost modal-close" data-modal="workdir-modal-overlay">Cancelar</button>
-          <button id="btn-submit-change-workdir" class="btn primary">Guardar</button>
+          <button id="btn-submit-change-workdir" class="btn primary">Seleccionar esta carpeta</button>
         </div>
       </div>
     </div>

@@ -14,6 +14,7 @@ export class ResponseParser {
     'write_file',
     'edit_file',
     'run_command',
+    'system_action',
     'list_directory',
     'grep',
     'glob',
@@ -47,15 +48,9 @@ export class ResponseParser {
     const match = rawText.match(jsonBlockRegex);
     let candidateJson = match ? match[1].trim() : '';
 
-    // 2. Si no hay bloque markdown, buscar el primer '{' y el último '}'
+    // 2. Si no hay bloque markdown, extraer el último objeto JSON balanceado (prefiriendo uno con "thought"/"action")
     if (!candidateJson) {
-      const firstBrace = rawText.indexOf('{');
-      const lastBrace = rawText.lastIndexOf('}');
-      if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-        candidateJson = rawText.substring(firstBrace, lastBrace + 1).trim();
-      } else {
-        candidateJson = rawText.trim();
-      }
+      candidateJson = this.extractBestJsonObject(rawText) || rawText.trim();
     }
 
     // 3. Limpiar caracteres invisibles o artefactos comunes
@@ -108,6 +103,55 @@ export class ResponseParser {
   }
 
   /**
+   * Extrae objetos JSON balanceados de un texto libre (evita fallar si hay `{...}` previos en prosa o razonamiento)
+   */
+  private static extractBestJsonObject(text: string): string | null {
+    const candidates: string[] = [];
+    let depth = 0;
+    let start = -1;
+    let inString = false;
+    let escape = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escape) {
+          escape = false;
+        } else if (ch === '\\') {
+          escape = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === '}') {
+        if (depth > 0) {
+          depth--;
+          if (depth === 0 && start !== -1) {
+            candidates.push(text.slice(start, i + 1).trim());
+            start = -1;
+          }
+        }
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    // Preferir el último objeto que contenga "thought" y ("action" o "actions")
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const c = candidates[i];
+      if (c.includes('"thought"') && (c.includes('"action"') || c.includes('"actions"'))) {
+        return c;
+      }
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  /**
    * Sanitiza barras invertidas no escapadas (comunes en rutas de Windows como C:\laragon\...).
    * El lookbehind negativo evita tocar escapes JSON ya válidos (\\, \n, \t, \uXXXX, ...).
    */
@@ -157,19 +201,27 @@ export class ResponseParser {
 
     const hasActionsArray = Array.isArray(res.actions);
     if (hasActionsArray) {
-      const list = res.actions as unknown[];
-      if (list.length === 0) {
+      // Filtrar notas/comentarios inocuos que algunos LLMs añaden dentro de actions[]
+      const rawList = (res.actions as unknown[]).filter((item) => {
+        if (item && typeof item === 'object') {
+          const t = String((item as Record<string, unknown>).type || '').toLowerCase();
+          if (t === 'comment' || t === 'note' || t === 'log') return false;
+        }
+        return true;
+      });
+      res.actions = rawList;
+      if (rawList.length === 0) {
         return 'El campo "actions" no puede estar vacío; incluye al menos una acción.';
       }
-      if (list.length > 10) {
+      if (rawList.length > 10) {
         return 'El campo "actions" admite como máximo 10 acciones por turno.';
       }
-      for (let i = 0; i < list.length; i++) {
-        const err = this.validateSingleAction(list[i], `actions[${i}]`);
+      for (let i = 0; i < rawList.length; i++) {
+        const err = this.validateSingleAction(rawList[i], `actions[${i}]`);
         if (err) return err;
       }
       if (!res.action) {
-        res.action = list[0];
+        res.action = rawList[0];
       }
       return null;
     }
@@ -181,12 +233,116 @@ export class ResponseParser {
     return this.validateSingleAction(res.action, 'action');
   }
 
+  private static normalizeActionObject(action: Record<string, unknown>): void {
+    // 1. Normalizar alias comunes para action.type (ej. "tool": "run_command", "type": "run")
+    const TYPE_ALIASES: Record<string, ActionType> = {
+      run: 'run_command',
+      shell: 'run_command',
+      bash: 'run_command',
+      exec: 'run_command',
+      execute: 'run_command',
+      terminal: 'run_command',
+      run_script: 'run_command',
+      read: 'read_file',
+      open_file: 'read_file',
+      cat: 'read_file',
+      write: 'write_file',
+      create_file: 'write_file',
+      save_file: 'write_file',
+      edit: 'edit_file',
+      patch: 'edit_file',
+      patch_file: 'edit_file',
+      replace: 'edit_file',
+      replace_in_file: 'edit_file',
+      ls: 'list_directory',
+      list_dir: 'list_directory',
+      list_files: 'list_directory',
+      search: 'grep',
+      done: 'finish',
+      complete: 'finish',
+      final: 'finish',
+      reply: 'finish',
+    };
+
+    const resolveActionType = (val: unknown): ActionType | null => {
+      if (typeof val !== 'string') return null;
+      const norm = val.toLowerCase().trim();
+      if (this.VALID_ACTIONS.includes(norm as ActionType)) return norm as ActionType;
+      if (TYPE_ALIASES[norm]) return TYPE_ALIASES[norm];
+      // Soportar prefijos con punto (ej. "wsd.glob" -> "glob", "cmd.exec" -> "run_command")
+      if (norm.includes('.')) {
+        const tail = norm.split('.').pop() || '';
+        if (this.VALID_ACTIONS.includes(tail as ActionType)) return tail as ActionType;
+        if (TYPE_ALIASES[tail]) return TYPE_ALIASES[tail];
+      }
+      return null;
+    };
+
+    if (!action.type || typeof action.type !== 'string') {
+      const candidates = [action.tool, action.name, action.action, action.kind];
+      for (const c of candidates) {
+        const resolved = resolveActionType(c);
+        if (resolved) {
+          action.type = resolved;
+          break;
+        }
+      }
+    } else {
+      const resolved = resolveActionType(action.type);
+      if (resolved) {
+        action.type = resolved;
+      }
+    }
+
+    // 2. Aplanar parámetros anidados en args/arguments/input/parameters (salvo para mcp_call donde args es legítimo)
+    if (action.type !== 'mcp_call') {
+      for (const nestedKey of ['args', 'arguments', 'input', 'parameters', 'params']) {
+        const nested = action[nestedKey];
+        if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+          for (const [k, v] of Object.entries(nested as Record<string, unknown>)) {
+            if (action[k] === undefined) {
+              action[k] = v;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Normalizar alias comunes de parámetros
+    if (action.path === undefined) {
+      const p = action.file_path ?? action.filePath ?? action.file ?? action.filepath;
+      if (typeof p === 'string') action.path = p;
+    }
+    if (action.command === undefined && typeof action.cmd === 'string') {
+      action.command = action.cmd;
+    }
+    if (action.oldText === undefined) {
+      const o = action.old_text ?? action.old_string ?? action.oldString ?? action.search;
+      if (typeof o === 'string') action.oldText = o;
+    }
+    if (action.newText === undefined) {
+      const n = action.new_text ?? action.new_string ?? action.newString ?? action.replace;
+      if (typeof n === 'string') action.newText = n;
+    }
+    if (action.startLine === undefined && typeof action.start_line === 'number') {
+      action.startLine = action.start_line;
+    }
+    if (action.endLine === undefined && typeof action.end_line === 'number') {
+      action.endLine = action.end_line;
+    }
+    if (action.type === 'finish' && !action.summary) {
+      const s = action.message ?? action.response ?? action.result ?? action.text;
+      if (typeof s === 'string') action.summary = s;
+    }
+  }
+
   private static validateSingleAction(rawAction: unknown, label: string): string | null {
     if (!rawAction || typeof rawAction !== 'object') {
       return `El campo "${label}" debe ser un objeto.`;
     }
 
     const action = rawAction as Record<string, unknown>;
+    this.normalizeActionObject(action);
 
     if (!action.type || typeof action.type !== 'string') {
       return `El campo "${label}.type" es obligatorio.`;
@@ -231,6 +387,11 @@ export class ResponseParser {
       case 'run_command':
         if (!action.command || typeof action.command !== 'string') {
           return 'Para "run_command", el campo "action.command" es obligatorio.';
+        }
+        break;
+      case 'system_action':
+        if (!action.command || typeof action.command !== 'string') {
+          return 'Para "system_action", el campo "action.command" es obligatorio.';
         }
         break;
       case 'list_directory':
@@ -325,26 +486,18 @@ export class ResponseParser {
    */
   public static generateCorrectionPrompt(errorMessage: string): string {
     return `[ERROR DE PROTOCOLO JSON]: ${errorMessage}
-Debes responder ESTRICTAMENTE con un bloque JSON parseable con esta estructura:
+Responde ÚNICAMENTE con un objeto JSON válido que SIEMPRE incluya "thought" y "action" (con "type" y sus campos en el mismo nivel, SIN omitir "action"):
 \`\`\`json
 {
-  "thought": "Tu análisis y justificación aquí...",
+  "thought": "Breve explicación de tu siguiente paso",
   "action": {
-    "type": "read_file" | "write_file" | "run_command" | "list_directory" | "grep" | "glob" | "check" | "delegate_task" | "delegate_batch" | "finish",
-    "path": "ruta/al/archivo",
-    "content": "contenido a escribir",
-    "command": "comando terminal",
-    "pattern": "patrón regex o glob",
-    "agent": "chatgpt | gemini | claude | qwen",
-    "prompt": "instrucción para el worker",
-    "tasks": [
-      { "agent": "chatgpt", "prompt": "instrucción para un worker, se ejecutan en paralelo" },
-      { "agent": "gemini", "prompt": "instrucción para otro worker" }
-    ],
-    "summary": "resumen del trabajo"
+    "type": "run_command",
+    "command": "ejemplo de comando"
   }
 }
-\`\`\``;
+\`\`\`
+Tipos permitidos en "action.type": read_file, edit_file, write_file, run_command, system_action, list_directory, grep, glob, check, eval_code, auto_test, codegraph, use_skill, save_memory, mcp_call, delegate_task, delegate_batch, finish.
+Si la tarea ya terminó, usa: {"thought": "...", "action": {"type": "finish", "summary": "Resumen final"}}.`;
   }
 
   /**
