@@ -77,7 +77,7 @@ async function api(path, opts = {}) {
 }
 
 // ─────── Navigation & Views ───────
-const VIEW_ROUTES = ['sessions', 'skills', 'workers', 'doctor', 'auth', 'settings'];
+const VIEW_ROUTES = ['sessions', 'graph', 'skills', 'workers', 'doctor', 'auth', 'settings'];
 
 function getRouteFromUrl() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
@@ -108,6 +108,7 @@ function switchView(view, updateUrl = true) {
     }
   }
   if (view === 'sessions') loadSessions();
+  if (view === 'graph') loadGraphView(false);
   if (view === 'skills') loadSkills();
   if (view === 'doctor') loadDoctor();
   if (view === 'workers') loadWorkers();
@@ -864,6 +865,24 @@ async function executeSlashCommand(fullCommandStr) {
   if (command === 'login') {
     switchView('auth');
     return;
+  }
+
+  if (command === 'graph' || command === 'codegraph') {
+    const trimmedArg = (arg || '').trim();
+    const lowerArg = trimmedArg.toLowerCase();
+    if (['visual', 'ui', 'view', 'map', 'open'].includes(lowerArg)) {
+      switchView('graph');
+      return;
+    }
+    if (lowerArg.startsWith('flow ') || lowerArg.startsWith('trace ') || lowerArg.startsWith('flujo ')) {
+      const target = trimmedArg.replace(/^(flow|trace|flujo)\s+/i, '').trim();
+      switchView('graph');
+      setTimeout(() => {
+        if ($('#graph-search-input')) $('#graph-search-input').value = target;
+        traceGraphFlow(target);
+      }, 120);
+      return;
+    }
   }
 
   // Ejecutar en backend
@@ -2364,6 +2383,7 @@ function init() {
         closeModal('workdir-modal-overlay');
         refreshSessionMeta();
         if (typeof refreshFileTree === 'function') refreshFileTree();
+        if (typeof graphState !== 'undefined') graphState.loadedWorkdir = '';
       }, 450);
     } else {
       statusBox.textContent = `✖ Error: ${data?.error || 'No se pudo cambiar la carpeta'}`;
@@ -2823,8 +2843,928 @@ window.addEventListener('popstate', () => {
   }
 });
 
+// ═══════ CODEGRAPH VISUAL EXPLORER ═══════
+const graphState = {
+  payload: null,
+  loadedWorkdir: '',
+  mode: 'files', // 'files' | 'symbols' | 'flow'
+  trace: null,
+  selectedId: null,
+  nodes: [],
+  edges: [],
+  nodeMap: new Map(),
+  transform: { x: 40, y: 40, k: 1 },
+  initialized: false,
+};
+
+const GRAPH_PALETTE = [
+  '#818cf8', '#34d399', '#fbbf24', '#38bdf8',
+  '#f472b6', '#a78bfa', '#2dd4bf', '#fb923c',
+];
+
+function graphColorForKey(key) {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+  return GRAPH_PALETTE[Math.abs(hash) % GRAPH_PALETTE.length];
+}
+
+function setGraphOverlay(msg) {
+  const el = $('#graph-overlay');
+  if (!el) return;
+  if (!msg) {
+    el.hidden = true;
+    el.textContent = '';
+  } else {
+    el.hidden = false;
+    el.textContent = msg;
+  }
+}
+
+function applyGraphTransform() {
+  const vp = $('#graph-viewport');
+  if (!vp) return;
+  const { x, y, k } = graphState.transform;
+  vp.setAttribute('transform', `translate(${x}, ${y}) scale(${k})`);
+}
+
+function fitGraphToView() {
+  const svg = $('#graph-svg');
+  if (!svg || !graphState.nodes.length) return;
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const n of graphState.nodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + n.w);
+    maxY = Math.max(maxY, n.y + n.h);
+  }
+  const gw = Math.max(1, maxX - minX);
+  const gh = Math.max(1, maxY - minY);
+  const pad = 48;
+  const scale = Math.min(1.15, Math.max(0.2, Math.min((rect.width - pad * 2) / gw, (rect.height - pad * 2) / gh)));
+  const tx = (rect.width - gw * scale) / 2 - minX * scale;
+  const ty = (rect.height - gh * scale) / 2 - minY * scale;
+  graphState.transform = { x: tx, y: ty, k: scale };
+  applyGraphTransform();
+}
+
+function buildFilesLayout(payload) {
+  const files = payload.files || [];
+  const edges = payload.fileEdges || [];
+  const groups = new Map();
+  for (const f of files) {
+    const topDir = f.dir === '(raíz)' ? '(raíz)' : f.dir.split('/').slice(0, 2).join('/');
+    if (!groups.has(topDir)) groups.set(topDir, []);
+    groups.get(topDir).push(f);
+  }
+
+  const sortedGroups = Array.from(groups.entries()).sort((a, b) => b[1].length - a[1].length);
+  const nodes = [];
+  const colW = 240;
+  const rowH = 58;
+  const colsPerBand = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(sortedGroups.length))));
+  let colIdx = 0;
+  let bandY = 20;
+  let maxBandH = 0;
+
+  for (const [dir, list] of sortedGroups) {
+    const color = graphColorForKey(dir);
+    const x = 20 + colIdx * (colW + 44);
+    let y = bandY;
+    for (const f of list) {
+      const base = f.path.split('/').pop() || f.path;
+      nodes.push({
+        id: f.path,
+        title: base.length > 26 ? base.slice(0, 25) + '…' : base,
+        sub: `${dir} · ${f.symbolCount} símb.`,
+        color,
+        kind: 'file',
+        data: f,
+        x,
+        y,
+        w: colW,
+        h: 44,
+      });
+      y += rowH;
+    }
+    maxBandH = Math.max(maxBandH, list.length * rowH);
+    colIdx++;
+    if (colIdx >= colsPerBand) {
+      colIdx = 0;
+      bandY += maxBandH + 54;
+      maxBandH = 0;
+    }
+  }
+
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const validEdges = edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
+  return { nodes, edges: validEdges };
+}
+
+function buildSymbolsLayout(payload) {
+  const allSyms = (payload.symbols || []).slice();
+  allSyms.sort((a, b) => (b.callers.length + b.callees.length) - (a.callers.length + a.callees.length));
+  const topSyms = allSyms.slice(0, 84);
+  const symIds = new Set(topSyms.map((s) => s.name));
+  const edges = (payload.callEdges || []).filter((e) => symIds.has(e.source) && symIds.has(e.target));
+
+  // Agrupar en columnas: Entrada (sin callers), Conectores (callers y callees), Hojas (solo callers), Sueltos
+  const buckets = {
+    entry: [],
+    bridge: [],
+    leaf: [],
+    isolated: [],
+  };
+  for (const s of topSyms) {
+    const hasIn = s.callers.some((c) => symIds.has(c));
+    const hasOut = s.callees.some((c) => symIds.has(c));
+    if (!hasIn && hasOut) buckets.entry.push(s);
+    else if (hasIn && hasOut) buckets.bridge.push(s);
+    else if (hasIn && !hasOut) buckets.leaf.push(s);
+    else buckets.isolated.push(s);
+  }
+
+  const kindColor = {
+    class: '#fbbf24',
+    function: '#818cf8',
+    method: '#34d399',
+    interface: '#38bdf8',
+    type: '#a78bfa',
+    variable: '#94a3b8',
+  };
+
+  const columns = [buckets.entry, buckets.bridge, buckets.leaf, buckets.isolated].filter((c) => c.length > 0);
+  const nodes = [];
+  const colW = 220;
+  const rowH = 56;
+
+  columns.forEach((col, cIdx) => {
+    const subCols = col.length > 16 ? 2 : 1;
+    col.forEach((s, idx) => {
+      const sc = idx % subCols;
+      const sr = Math.floor(idx / subCols);
+      const x = 20 + (cIdx * (subCols > 1 ? 2 : 1) + sc) * (colW + 46);
+      const y = 20 + sr * rowH;
+      const shortFile = s.file.split('/').pop() || s.file;
+      nodes.push({
+        id: s.name,
+        title: s.name.length > 24 ? s.name.slice(0, 23) + '…' : s.name,
+        sub: `${s.kind} · ${shortFile}:${s.line}`,
+        color: kindColor[s.kind] || '#818cf8',
+        kind: 'symbol',
+        data: s,
+        x,
+        y,
+        w: colW,
+        h: 44,
+      });
+    });
+  });
+
+  return { nodes, edges };
+}
+
+function buildFlowLayout(trace) {
+  if (!trace || !trace.nodes || !trace.nodes.length) return { nodes: [], edges: [] };
+  const roleColor = {
+    upstream: '#38bdf8',
+    match: '#818cf8',
+    downstream: '#34d399',
+  };
+
+  const byDepth = new Map();
+  for (const n of trace.nodes) {
+    if (!byDepth.has(n.depth)) byDepth.set(n.depth, []);
+    byDepth.get(n.depth).push(n);
+  }
+
+  const depths = Array.from(byDepth.keys()).sort((a, b) => a - b);
+  const nodes = [];
+  const colW = 230;
+  const colGap = 90;
+  const rowH = 62;
+
+  const maxColHeight = Math.max(...depths.map((d) => byDepth.get(d).length * rowH));
+
+  depths.forEach((d, cIdx) => {
+    const col = byDepth.get(d);
+    const colH = col.length * rowH;
+    const startY = Math.max(20, (maxColHeight - colH) / 2 + 20);
+    col.forEach((n, rIdx) => {
+      const shortFile = n.file.split('/').pop() || n.file;
+      nodes.push({
+        id: n.id,
+        title: n.name.length > 24 ? n.name.slice(0, 23) + '…' : n.name,
+        sub: `${shortFile}:${n.line}`,
+        color: roleColor[n.role] || '#818cf8',
+        kind: 'symbol',
+        role: n.role,
+        data: n,
+        x: 30 + cIdx * (colW + colGap),
+        y: startY + rIdx * rowH,
+        w: colW,
+        h: 46,
+      });
+    });
+  });
+
+  return { nodes, edges: trace.edges || [] };
+}
+
+function computeEdgePath(src, tgt) {
+  const sx = src.x + src.w;
+  const sy = src.y + src.h / 2;
+  const tx = tgt.x;
+  const ty = tgt.y + tgt.h / 2;
+
+  if (tx >= sx - 10) {
+    const dx = Math.max(36, Math.abs(tx - sx) * 0.45);
+    return `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+  }
+  // Si el destino está a la izquierda, conectar desde lado izquierdo a derecho o con curva suave
+  const sx2 = src.x;
+  const tx2 = tgt.x + tgt.w;
+  if (sx2 >= tx2 - 10) {
+    const dx = Math.max(36, Math.abs(sx2 - tx2) * 0.45);
+    return `M ${sx2} ${sy} C ${sx2 - dx} ${sy}, ${tx2 + dx} ${ty}, ${tx2} ${ty}`;
+  }
+  const midX = (src.x + tgt.x) / 2 + src.w / 2;
+  return `M ${src.x + src.w / 2} ${src.y + src.h} Q ${midX} ${(sy + ty) / 2}, ${tgt.x + tgt.w / 2} ${tgt.y}`;
+}
+
+function updateGraphLegend() {
+  const el = $('#graph-legend');
+  if (!el) return;
+  if (graphState.mode === 'flow') {
+    el.innerHTML = `
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#38bdf8"></span>Quien llama (Upstream)</span>
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#818cf8"></span>Coincidencia / Punto clave</span>
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#34d399"></span>A qué llama (Downstream)</span>
+    `;
+  } else if (graphState.mode === 'symbols') {
+    el.innerHTML = `
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#fbbf24"></span>Class</span>
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#818cf8"></span>Function</span>
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#34d399"></span>Method</span>
+      <span class="graph-legend-item"><span class="graph-legend-dot" style="background:#38bdf8"></span>Interface</span>
+    `;
+  } else {
+    el.innerHTML = `<span class="graph-legend-item">Color agrupado por carpeta · Flechas = imports entre archivos · Arrastra nodos o haz zoom con la rueda</span>`;
+  }
+}
+
+function highlightGraphSelection(focusId) {
+  const connected = new Set();
+  if (focusId) {
+    connected.add(focusId);
+    for (const e of graphState.edges) {
+      if (e.source === focusId) connected.add(e.target);
+      if (e.target === focusId) connected.add(e.source);
+    }
+  }
+
+  $$('#graph-nodes-layer .graph-node').forEach((el) => {
+    const id = el.dataset.id;
+    el.classList.toggle('selected', id === graphState.selectedId);
+    el.classList.toggle('dim', Boolean(focusId) && !connected.has(id));
+  });
+
+  $$('#graph-edges-layer .graph-edge').forEach((el) => {
+    const s = el.dataset.source;
+    const t = el.dataset.target;
+    const isRel = Boolean(focusId) && (s === focusId || t === focusId);
+    el.classList.toggle('active', isRel);
+    el.classList.toggle('dim', Boolean(focusId) && !isRel);
+    el.setAttribute('marker-end', isRel ? 'url(#graph-arrow-active)' : 'url(#graph-arrow)');
+  });
+}
+
+function renderGraphCanvas() {
+  const edgesLayer = $('#graph-edges-layer');
+  const nodesLayer = $('#graph-nodes-layer');
+  if (!edgesLayer || !nodesLayer) return;
+
+  edgesLayer.innerHTML = '';
+  nodesLayer.innerHTML = '';
+  graphState.nodeMap = new Map(graphState.nodes.map((n) => [n.id, n]));
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const edgeEls = [];
+  for (const e of graphState.edges) {
+    const src = graphState.nodeMap.get(e.source);
+    const tgt = graphState.nodeMap.get(e.target);
+    if (!src || !tgt) continue;
+    const pathEl = document.createElementNS(SVG_NS, 'path');
+    pathEl.setAttribute('class', 'graph-edge');
+    pathEl.dataset.source = e.source;
+    pathEl.dataset.target = e.target;
+    pathEl.setAttribute('d', computeEdgePath(src, tgt));
+    pathEl.setAttribute('marker-end', 'url(#graph-arrow)');
+    edgesLayer.appendChild(pathEl);
+    edgeEls.push({ el: pathEl, source: e.source, target: e.target });
+  }
+
+  for (const n of graphState.nodes) {
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', 'graph-node');
+    g.dataset.id = n.id;
+    g.setAttribute('transform', `translate(${n.x}, ${n.y})`);
+
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('class', 'graph-node-rect');
+    rect.setAttribute('width', String(n.w));
+    rect.setAttribute('height', String(n.h));
+
+    const bar = document.createElementNS(SVG_NS, 'rect');
+    bar.setAttribute('x', '0');
+    bar.setAttribute('y', '0');
+    bar.setAttribute('width', '4');
+    bar.setAttribute('height', String(n.h));
+    bar.setAttribute('rx', '2');
+    bar.setAttribute('fill', n.color);
+
+    const title = document.createElementNS(SVG_NS, 'text');
+    title.setAttribute('class', 'graph-node-title');
+    title.setAttribute('x', '12');
+    title.setAttribute('y', '19');
+    title.textContent = n.title;
+
+    const sub = document.createElementNS(SVG_NS, 'text');
+    sub.setAttribute('class', 'graph-node-sub');
+    sub.setAttribute('x', '12');
+    sub.setAttribute('y', '34');
+    sub.textContent = n.sub.length > 32 ? n.sub.slice(0, 31) + '…' : n.sub;
+
+    g.appendChild(rect);
+    g.appendChild(bar);
+    g.appendChild(title);
+    g.appendChild(sub);
+
+    g.addEventListener('mouseenter', () => {
+      if (!graphState.selectedId) highlightGraphSelection(n.id);
+    });
+    g.addEventListener('mouseleave', () => {
+      highlightGraphSelection(graphState.selectedId);
+    });
+
+    // Arrastrar nodo o seleccionarlo con clic
+    g.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const origX = n.x;
+      const origY = n.y;
+      let moved = false;
+
+      const onMove = (mev) => {
+        const dx = (mev.clientX - startX) / graphState.transform.k;
+        const dy = (mev.clientY - startY) / graphState.transform.k;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+        if (!moved) return;
+        n.x = origX + dx;
+        n.y = origY + dy;
+        g.setAttribute('transform', `translate(${n.x}, ${n.y})`);
+        for (const ee of edgeEls) {
+          if (ee.source === n.id || ee.target === n.id) {
+            const s = graphState.nodeMap.get(ee.source);
+            const t = graphState.nodeMap.get(ee.target);
+            if (s && t) ee.el.setAttribute('d', computeEdgePath(s, t));
+          }
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (!moved) {
+          selectGraphNode(n.id);
+        }
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    nodesLayer.appendChild(g);
+  }
+
+  updateGraphLegend();
+  fitGraphToView();
+  if (graphState.selectedId && graphState.nodeMap.has(graphState.selectedId)) {
+    highlightGraphSelection(graphState.selectedId);
+  }
+}
+
+function askAgentAboutGraph(promptText) {
+  switchView('chat');
+  const input = $('#chat-input');
+  if (input) {
+    input.value = promptText;
+    input.focus();
+  }
+}
+
+function renderGraphInspectorForNode(nodeId) {
+  const panel = $('#graph-inspector');
+  if (!panel || !graphState.payload) return;
+
+  const fileObj = (graphState.payload.files || []).find((f) => f.path === nodeId);
+  if (fileObj) {
+    const importedBy = (graphState.payload.fileEdges || [])
+      .filter((e) => e.target === fileObj.path)
+      .map((e) => e.source);
+
+    panel.innerHTML = '';
+    const hdr = document.createElement('div');
+    hdr.className = 'gi-header';
+    hdr.innerHTML = `
+      <span class="gi-kind">Archivo</span>
+      <div class="gi-title">${escapeHtml(fileObj.path.split('/').pop() || fileObj.path)}</div>
+      <div class="gi-path">${escapeHtml(fileObj.path)}</div>
+    `;
+    panel.appendChild(hdr);
+
+    const actions = document.createElement('div');
+    actions.className = 'gi-actions';
+    const askBtn = document.createElement('button');
+    askBtn.className = 'btn ghost btn-sm';
+    askBtn.textContent = 'Explicar en chat';
+    askBtn.addEventListener('click', () =>
+      askAgentAboutGraph(`Explícame qué hace el archivo @${fileObj.path} y cómo se conecta con el resto del proyecto.`)
+    );
+    actions.appendChild(askBtn);
+    panel.appendChild(actions);
+
+    const addChipSection = (title, items, onClickItem) => {
+      const sec = document.createElement('div');
+      sec.className = 'gi-section';
+      const t = document.createElement('div');
+      t.className = 'gi-section-title';
+      t.textContent = `${title} (${items.length})`;
+      sec.appendChild(t);
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'gi-path';
+        empty.textContent = 'Ninguno';
+        sec.appendChild(empty);
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'gi-chip-list';
+        for (const item of items) {
+          const btn = document.createElement('button');
+          btn.className = 'gi-chip';
+          btn.textContent = typeof item === 'string' ? item : item.label;
+          btn.title = typeof item === 'string' ? item : item.title || item.label;
+          btn.addEventListener('click', () => onClickItem(typeof item === 'string' ? item : item.value));
+          wrap.appendChild(btn);
+        }
+        sec.appendChild(wrap);
+      }
+      panel.appendChild(sec);
+    };
+
+    addChipSection('Importado por', importedBy, (p) => selectGraphNode(p));
+    addChipSection('Importa a', fileObj.resolvedImports || [], (p) => selectGraphNode(p));
+    addChipSection(
+      'Símbolos definidos',
+      (fileObj.symbols || []).map((s) => ({ label: `${s.name} :${s.line}`, value: s.name, title: `${s.kind} ${s.name}` })),
+      (symName) => {
+        if ($('#graph-search-input')) $('#graph-search-input').value = symName;
+        traceGraphFlow(symName);
+      }
+    );
+    return;
+  }
+
+  const symObj = (graphState.payload.symbols || []).find((s) => s.name === nodeId);
+  if (symObj) {
+    panel.innerHTML = '';
+    const hdr = document.createElement('div');
+    hdr.className = 'gi-header';
+    hdr.innerHTML = `
+      <span class="gi-kind">${escapeHtml(symObj.kind)}</span>
+      <div class="gi-title">${escapeHtml(symObj.name)}${symObj.params ? `(${escapeHtml(symObj.params.join(', '))})` : ''}</div>
+      <div class="gi-path">${escapeHtml(symObj.file)}:${symObj.line}</div>
+    `;
+    panel.appendChild(hdr);
+
+    const actions = document.createElement('div');
+    actions.className = 'gi-actions';
+
+    const traceBtn = document.createElement('button');
+    traceBtn.className = 'btn primary btn-sm';
+    traceBtn.textContent = 'Trazar flujo';
+    traceBtn.addEventListener('click', () => {
+      if ($('#graph-search-input')) $('#graph-search-input').value = symObj.name;
+      traceGraphFlow(symObj.name);
+    });
+
+    const askBtn = document.createElement('button');
+    askBtn.className = 'btn ghost btn-sm';
+    askBtn.textContent = 'Explicar en chat';
+    askBtn.addEventListener('click', () =>
+      askAgentAboutGraph(`Explícame paso a paso cómo funciona "${symObj.name}" (${symObj.file}:${symObj.line}) y por dónde pasa su flujo.`)
+    );
+
+    actions.appendChild(traceBtn);
+    actions.appendChild(askBtn);
+    panel.appendChild(actions);
+
+    const addSymSection = (title, list) => {
+      const sec = document.createElement('div');
+      sec.className = 'gi-section';
+      const t = document.createElement('div');
+      t.className = 'gi-section-title';
+      t.textContent = `${title} (${list.length})`;
+      sec.appendChild(t);
+      if (!list.length) {
+        const empty = document.createElement('div');
+        empty.className = 'gi-path';
+        empty.textContent = 'Ninguno detectado';
+        sec.appendChild(empty);
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'gi-chip-list';
+        for (const name of list) {
+          const btn = document.createElement('button');
+          btn.className = 'gi-chip';
+          btn.textContent = name;
+          btn.addEventListener('click', () => {
+            if (graphState.nodeMap.has(name)) {
+              selectGraphNode(name);
+            } else {
+              if ($('#graph-search-input')) $('#graph-search-input').value = name;
+              traceGraphFlow(name);
+            }
+          });
+          wrap.appendChild(btn);
+        }
+        sec.appendChild(wrap);
+      }
+      panel.appendChild(sec);
+    };
+
+    addSymSection('Quién la llama (Callers)', symObj.callers || []);
+    addSymSection('A quién llama (Callees)', symObj.callees || []);
+  }
+}
+
+function renderGraphInspectorForTrace(trace) {
+  const panel = $('#graph-inspector');
+  if (!panel) return;
+  panel.innerHTML = '';
+
+  const hdr = document.createElement('div');
+  hdr.className = 'gi-header';
+  hdr.innerHTML = `
+    <span class="gi-kind">Traza de flujo</span>
+    <div class="gi-title">"${escapeHtml(trace.query)}"</div>
+    <div class="gi-path">${trace.nodes.length} nodos · ${trace.edges.length} conexiones · ${trace.involvedFiles.length} archivos</div>
+  `;
+  panel.appendChild(hdr);
+
+  const actions = document.createElement('div');
+  actions.className = 'gi-actions';
+  const askBtn = document.createElement('button');
+  askBtn.className = 'btn ghost btn-sm';
+  askBtn.textContent = 'Explicar este flujo en chat';
+  askBtn.addEventListener('click', () =>
+    askAgentAboutGraph(
+      `Explícame en detalle el flujo de "${trace.query}" en este proyecto. Archivos involucrados: ${trace.involvedFiles.slice(0, 8).join(', ')}.`
+    )
+  );
+  actions.appendChild(askBtn);
+  panel.appendChild(actions);
+
+  // Archivos involucrados
+  const filesSec = document.createElement('div');
+  filesSec.className = 'gi-section';
+  const ft = document.createElement('div');
+  ft.className = 'gi-section-title';
+  ft.textContent = `Archivos por donde pasa (${trace.involvedFiles.length})`;
+  filesSec.appendChild(ft);
+  const fWrap = document.createElement('div');
+  fWrap.className = 'gi-chip-list';
+  for (const f of trace.involvedFiles) {
+    const btn = document.createElement('button');
+    btn.className = 'gi-chip';
+    btn.textContent = f;
+    btn.title = f;
+    btn.addEventListener('click', () => {
+      setGraphMode('files');
+      setTimeout(() => selectGraphNode(f), 50);
+    });
+    fWrap.appendChild(btn);
+  }
+  filesSec.appendChild(fWrap);
+  panel.appendChild(filesSec);
+
+  // Rutas paso a paso
+  const pathSec = document.createElement('div');
+  pathSec.className = 'gi-section';
+  const pt = document.createElement('div');
+  pt.className = 'gi-section-title';
+  pt.textContent = `Rutas de ejecución (${trace.paths.length})`;
+  pathSec.appendChild(pt);
+
+  if (!trace.paths.length) {
+    const empty = document.createElement('div');
+    empty.className = 'gi-path';
+    empty.textContent = 'No se detectaron cadenas de llamadas para este término.';
+    pathSec.appendChild(empty);
+  } else {
+    for (const chain of trace.paths.slice(0, 12)) {
+      const box = document.createElement('div');
+      box.className = 'gi-chain';
+      chain.forEach((step, idx) => {
+        if (idx > 0) {
+          const arr = document.createElement('span');
+          arr.className = 'gi-chain-arrow';
+          arr.textContent = '→';
+          box.appendChild(arr);
+        }
+        const sp = document.createElement('span');
+        sp.className = 'gi-chain-step';
+        sp.textContent = step;
+        sp.addEventListener('click', () => selectGraphNode(step));
+        box.appendChild(sp);
+      });
+      pathSec.appendChild(box);
+    }
+  }
+  panel.appendChild(pathSec);
+}
+
+function selectGraphNode(nodeId) {
+  graphState.selectedId = nodeId;
+  highlightGraphSelection(nodeId);
+  renderGraphInspectorForNode(nodeId);
+}
+
+function setGraphMode(mode) {
+  graphState.mode = mode;
+  graphState.selectedId = null;
+  $$('.graph-mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.graphMode === mode));
+
+  if (!graphState.payload) return;
+
+  if (mode === 'files') {
+    const { nodes, edges } = buildFilesLayout(graphState.payload);
+    graphState.nodes = nodes;
+    graphState.edges = edges;
+    setGraphOverlay(nodes.length ? '' : 'No hay archivos indexados. Pulsa "Sincronizar".');
+    renderGraphCanvas();
+  } else if (mode === 'symbols') {
+    const { nodes, edges } = buildSymbolsLayout(graphState.payload);
+    graphState.nodes = nodes;
+    graphState.edges = edges;
+    setGraphOverlay(nodes.length ? '' : 'No se encontraron funciones o clases indexadas.');
+    renderGraphCanvas();
+  } else if (mode === 'flow') {
+    if (graphState.trace && graphState.trace.nodes.length) {
+      const { nodes, edges } = buildFlowLayout(graphState.trace);
+      graphState.nodes = nodes;
+      graphState.edges = edges;
+      setGraphOverlay('');
+      renderGraphCanvas();
+      renderGraphInspectorForTrace(graphState.trace);
+    } else {
+      graphState.nodes = [];
+      graphState.edges = [];
+      renderGraphCanvas();
+      setGraphOverlay('Escribe una función o proceso (ej: login, auth, sendPrompt) y pulsa "Trazar flujo".');
+    }
+  }
+}
+
+async function traceGraphFlow(query) {
+  const q = (query || $('#graph-search-input')?.value || '').trim();
+  if (!q) {
+    showToast('Escribe una función o tema para trazar (ej: login)', 'warn');
+    return;
+  }
+  const dd = $('#graph-search-results');
+  if (dd) dd.hidden = true;
+
+  if (!graphState.payload) {
+    await loadGraphView(false);
+  }
+
+  const depth = $('#graph-depth-select')?.value || '4';
+  const sid = state.currentSessionId ? `&sessionId=${encodeURIComponent(state.currentSessionId)}` : '';
+  setGraphOverlay(`Trazando flujo para "${q}"…`);
+
+  const { data } = await api(`/api/graph/trace?q=${encodeURIComponent(q)}&depth=${encodeURIComponent(depth)}${sid}`);
+  if (!data || !data.ok) {
+    setGraphOverlay(`Error al trazar: ${data?.error || 'desconocido'}`);
+    return;
+  }
+
+  graphState.trace = data;
+  graphState.mode = 'flow';
+  graphState.selectedId = null;
+  $$('.graph-mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.graphMode === 'flow'));
+
+  if (!data.nodes || !data.nodes.length) {
+    graphState.nodes = [];
+    graphState.edges = [];
+    renderGraphCanvas();
+    setGraphOverlay(`No se encontraron símbolos relacionados con "${q}". Prueba pulsar "↻ Sincronizar" o buscar otro nombre.`);
+    renderGraphInspectorForTrace(data);
+    return;
+  }
+
+  const { nodes, edges } = buildFlowLayout(data);
+  graphState.nodes = nodes;
+  graphState.edges = edges;
+  setGraphOverlay('');
+  renderGraphCanvas();
+  renderGraphInspectorForTrace(data);
+}
+
+async function loadGraphView(forceSync = false) {
+  const currentWorkdir = $('#sys-workdir')?.textContent?.trim() || '';
+  if (!forceSync && graphState.payload && graphState.loadedWorkdir === currentWorkdir) {
+    return;
+  }
+
+  const statsEl = $('#graph-stats');
+  if (statsEl) statsEl.textContent = forceSync ? 'Sincronizando proyecto…' : 'Cargando grafo…';
+  setGraphOverlay(forceSync ? 'Re-escaneando todos los archivos del proyecto…' : 'Cargando CodeGraph…');
+
+  const params = new URLSearchParams();
+  if (state.currentSessionId) params.set('sessionId', state.currentSessionId);
+  if (forceSync) params.set('sync', '1');
+
+  const { data } = await api(`/api/graph?${params.toString()}`);
+  if (!data || !data.ok) {
+    setGraphOverlay(`No se pudo cargar el grafo: ${data?.error || 'Error interno'}`);
+    if (statsEl) statsEl.textContent = 'Error';
+    return;
+  }
+
+  graphState.payload = data;
+  graphState.loadedWorkdir = currentWorkdir;
+
+  if (statsEl) {
+    const s = data.stats || {};
+    statsEl.textContent = `${data.projectName || 'Proyecto'} · ${s.files || 0} archivos · ${s.symbols || 0} símbolos · ${(s.fileEdges || 0) + (s.callEdges || 0)} conexiones`;
+  }
+
+  if (forceSync) {
+    showToast('CodeGraph sincronizado con los archivos actuales', 'success');
+  }
+
+  setGraphMode(graphState.mode === 'flow' && !graphState.trace ? 'files' : graphState.mode);
+}
+
+function initGraphView() {
+  if (graphState.initialized) return;
+  graphState.initialized = true;
+
+  $$('.graph-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setGraphMode(btn.dataset.graphMode));
+  });
+
+  $('#btn-graph-sync')?.addEventListener('click', () => loadGraphView(true));
+  $('#btn-graph-trace')?.addEventListener('click', () => traceGraphFlow());
+
+  $('#btn-graph-zoom-in')?.addEventListener('click', () => {
+    graphState.transform.k = Math.min(2.4, graphState.transform.k * 1.2);
+    applyGraphTransform();
+  });
+  $('#btn-graph-zoom-out')?.addEventListener('click', () => {
+    graphState.transform.k = Math.max(0.18, graphState.transform.k / 1.2);
+    applyGraphTransform();
+  });
+  $('#btn-graph-fit')?.addEventListener('click', () => fitGraphToView());
+
+  // Pan & Wheel zoom sobre el lienzo SVG
+  const stage = $('#graph-stage-wrap');
+  if (stage) {
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const rect = stage.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const oldK = graphState.transform.k;
+      const newK = Math.min(2.5, Math.max(0.18, oldK * factor));
+      graphState.transform.x = mx - (mx - graphState.transform.x) * (newK / oldK);
+      graphState.transform.y = my - (my - graphState.transform.y) * (newK / oldK);
+      graphState.transform.k = newK;
+      applyGraphTransform();
+    }, { passive: false });
+
+    stage.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('.graph-node')) return;
+      stage.classList.add('panning');
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origX = graphState.transform.x;
+      const origY = graphState.transform.y;
+      let moved = false;
+
+      const onMove = (mev) => {
+        const dx = mev.clientX - startX;
+        const dy = mev.clientY - startY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+        graphState.transform.x = origX + dx;
+        graphState.transform.y = origY + dy;
+        applyGraphTransform();
+      };
+      const onUp = () => {
+        stage.classList.remove('panning');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (!moved) {
+          graphState.selectedId = null;
+          highlightGraphSelection(null);
+        }
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  }
+
+  // Buscador con autocompletado de archivos y funciones
+  const searchInput = $('#graph-search-input');
+  const dropdown = $('#graph-search-results');
+  if (searchInput && dropdown) {
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q || !graphState.payload) {
+        dropdown.hidden = true;
+        return;
+      }
+
+      const symMatches = (graphState.payload.symbols || [])
+        .filter((s) => s.name.toLowerCase().includes(q))
+        .slice(0, 10)
+        .map((s) => ({ type: 'symbol', kind: s.kind, name: s.name, detail: `${s.file}:${s.line}` }));
+
+      const fileMatches = (graphState.payload.files || [])
+        .filter((f) => f.path.toLowerCase().includes(q))
+        .slice(0, 6)
+        .map((f) => ({ type: 'file', kind: 'file', name: f.path.split('/').pop() || f.path, fullPath: f.path, detail: f.path }));
+
+      const combined = [...symMatches, ...fileMatches];
+      if (!combined.length) {
+        dropdown.hidden = true;
+        return;
+      }
+
+      dropdown.innerHTML = '';
+      for (const item of combined) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'graph-search-item';
+        btn.innerHTML = `
+          <span class="graph-search-item-left">
+            <span class="graph-search-kind">${escapeHtml(item.kind)}</span>
+            <span class="graph-search-name">${escapeHtml(item.name)}</span>
+          </span>
+          <span class="graph-search-file">${escapeHtml(item.detail)}</span>
+        `;
+        btn.addEventListener('click', () => {
+          dropdown.hidden = true;
+          if (item.type === 'file') {
+            setGraphMode('files');
+            setTimeout(() => selectGraphNode(item.fullPath), 40);
+          } else {
+            searchInput.value = item.name;
+            traceGraphFlow(item.name);
+          }
+        });
+        dropdown.appendChild(btn);
+      }
+      dropdown.hidden = false;
+    });
+
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        dropdown.hidden = true;
+        traceGraphFlow(searchInput.value);
+      } else if (e.key === 'Escape') {
+        dropdown.hidden = true;
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.graph-search-box')) dropdown.hidden = true;
+    });
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initLayoutToggles();
   initMentionAutocomplete();
+  initGraphView();
   init();
 });

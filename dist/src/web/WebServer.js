@@ -294,6 +294,45 @@ export class WebServer {
                 const items = await MentionResolver.searchCandidates(workdir, q, codeGraph, 15);
                 return this.sendJson(res, 200, { items });
             }
+            // CodeGraph visual: estructura completa de archivos, símbolos y conexiones
+            if (pathname === '/api/graph' && method === 'GET') {
+                const sid = url.searchParams.get('sessionId') || '';
+                const sync = url.searchParams.get('sync') === '1' || url.searchParams.get('sync') === 'true';
+                const orch = sid
+                    ? this.sessionManager.getSession(sid)
+                    : (() => {
+                        const active = this.sessionManager.getActiveSessions()[0];
+                        return active ? this.sessionManager.getSession(active.sessionId) : undefined;
+                    })();
+                const workdir = orch ? orch.getWorkdir() : this.workdir;
+                const { CodeGraphEngine } = await import('../codegraph/CodeGraphEngine.js');
+                const engine = new CodeGraphEngine(workdir);
+                if (sync) {
+                    await engine.scan();
+                }
+                else {
+                    await engine.ensureLoaded();
+                }
+                return this.sendJson(res, 200, { ok: true, synced: sync, ...engine.getGraphPayload() });
+            }
+            // CodeGraph trazador de flujos (ej: /api/graph/trace?q=login&depth=4)
+            if (pathname === '/api/graph/trace' && method === 'GET') {
+                const sid = url.searchParams.get('sessionId') || '';
+                const q = (url.searchParams.get('q') || '').trim();
+                const depth = Number(url.searchParams.get('depth') || '4');
+                const orch = sid
+                    ? this.sessionManager.getSession(sid)
+                    : (() => {
+                        const active = this.sessionManager.getActiveSessions()[0];
+                        return active ? this.sessionManager.getSession(active.sessionId) : undefined;
+                    })();
+                const workdir = orch ? orch.getWorkdir() : this.workdir;
+                const { CodeGraphEngine } = await import('../codegraph/CodeGraphEngine.js');
+                const engine = new CodeGraphEngine(workdir);
+                await engine.ensureLoaded();
+                const trace = engine.traceFlow(q, depth);
+                return this.sendJson(res, 200, { ok: true, workdir, ...trace });
+            }
             // Estado de servidores MCP conectados
             if (pathname === '/api/mcp' && method === 'GET') {
                 const active = this.sessionManager.getActiveSessions()[0];
@@ -501,7 +540,7 @@ export class WebServer {
                     { name: '/auto', desc: 'Alterna entre modo Autónomo (sin confirmaciones) y Seguro', category: 'agent', categoryLabel: 'Agente', icon: '🤖' },
                     { name: '/plan', desc: 'Alterna modo PLAN (simula cambios sin escribir en disco)', category: 'agent', categoryLabel: 'Agente', icon: '📋' },
                     { name: '/test', desc: 'Ejecuta o genera pruebas unitarias automatizadas del proyecto', category: 'tools', categoryLabel: 'Testing & Tools', icon: '🧪', placeholder: 'archivo o filtro (opcional)' },
-                    { name: '/graph', desc: 'Mapa de arquitectura AST y búsqueda de símbolos en memoria', category: 'architecture', categoryLabel: 'Arquitectura', icon: '🌿', aliases: ['/codegraph'], placeholder: 'símbolo o consulta (opcional)' },
+                    { name: '/graph', desc: 'Grafo visual AST, dependencias y trazador de flujos (/graph visual | sync | flow <tema>)', category: 'architecture', categoryLabel: 'Arquitectura', icon: '🌿', aliases: ['/codegraph'], placeholder: 'visual | sync | flow <tema> | símbolo' },
                     { name: '/skills', desc: 'Lista todas las skills instaladas estilo Claude Code', category: 'tools', categoryLabel: 'Testing & Tools', icon: '✨' },
                     { name: '/skill', desc: 'Inspecciona una skill o instala desde URL (/skill install <url>)', category: 'tools', categoryLabel: 'Testing & Tools', icon: '📦', placeholder: 'install <url> o <nombre-skill>', requiresArg: true },
                     { name: '/progress', desc: 'Supervisión en vivo, estado de tareas y avance (%) de agentes', category: 'agent', categoryLabel: 'Agente', icon: '📊', aliases: ['/supervise'] },

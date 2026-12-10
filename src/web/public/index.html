@@ -50,6 +50,18 @@
           <span class="nav-label">Sesiones</span>
           <span id="badge-sessions-count" class="nav-count">0</span>
         </button>
+        <button class="nav-item" data-view="graph">
+          <svg class="nav-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="3" />
+            <circle cx="18" cy="6" r="3" />
+            <circle cx="12" cy="18" r="3" />
+            <line x1="8.5" y1="7.5" x2="10.5" y2="15.5" />
+            <line x1="15.5" y1="7.5" x2="13.5" y2="15.5" />
+            <line x1="9" y1="6" x2="15" y2="6" />
+          </svg>
+          <span class="nav-label">Grafo</span>
+        </button>
         <button class="nav-item" data-view="skills">
           <svg class="nav-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -450,6 +462,72 @@
             </div>
           </div>
           <div id="login-result" class="login-result-msg"></div>
+        </div>
+      </section>
+
+      <!-- GRAPH VIEW (CodeGraph Visual Explorer) -->
+      <section id="view-graph" class="view view-graph">
+        <div class="graph-topbar">
+          <div class="graph-topbar-left">
+            <h2 class="graph-title">CodeGraph</h2>
+            <span id="graph-stats" class="graph-stats-pill">Cargando…</span>
+          </div>
+          <div class="graph-topbar-right">
+            <div class="graph-mode-group" role="tablist" aria-label="Modo de grafo">
+              <button class="graph-mode-btn active" data-graph-mode="files">Archivos</button>
+              <button class="graph-mode-btn" data-graph-mode="symbols">Funciones</button>
+              <button class="graph-mode-btn" data-graph-mode="flow">Flujo / Traza</button>
+            </div>
+            <button id="btn-graph-sync" class="btn ghost btn-sm" title="Re-escanear todos los archivos del proyecto">↻ Sincronizar</button>
+          </div>
+        </div>
+
+        <div class="graph-controls-bar">
+          <div class="graph-search-box">
+            <input type="text" id="graph-search-input" class="generic-input graph-search-input"
+              placeholder="Buscar función, archivo o flujo (ej: login, auth, Orchestrator)…" autocomplete="off" spellcheck="false" />
+            <div id="graph-search-results" class="graph-search-dropdown" hidden></div>
+          </div>
+          <button id="btn-graph-trace" class="btn primary btn-sm" title="Trazar por dónde pasa este flujo o función">Trazar flujo</button>
+          <select id="graph-depth-select" class="generic-input graph-depth-select" title="Profundidad de la traza">
+            <option value="2">2 niveles</option>
+            <option value="3">3 niveles</option>
+            <option value="4" selected>4 niveles</option>
+            <option value="5">5 niveles</option>
+          </select>
+          <div class="graph-zoom-group">
+            <button id="btn-graph-zoom-out" class="btn ghost btn-sm" title="Alejar">−</button>
+            <button id="btn-graph-fit" class="btn ghost btn-sm" title="Ajustar a la pantalla">Ajustar</button>
+            <button id="btn-graph-zoom-in" class="btn ghost btn-sm" title="Acercar">+</button>
+          </div>
+        </div>
+
+        <div class="graph-workspace">
+          <div class="graph-stage-wrap" id="graph-stage-wrap">
+            <svg id="graph-svg" class="graph-svg" aria-label="Grafo interactivo del proyecto">
+              <defs>
+                <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"></path>
+                </marker>
+                <marker id="graph-arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#818cf8"></path>
+                </marker>
+              </defs>
+              <g id="graph-viewport">
+                <g id="graph-edges-layer"></g>
+                <g id="graph-nodes-layer"></g>
+              </g>
+            </svg>
+            <div id="graph-overlay" class="graph-overlay" hidden></div>
+            <div class="graph-legend" id="graph-legend"></div>
+          </div>
+
+          <aside id="graph-inspector" class="graph-inspector">
+            <div class="gi-empty">
+              <div class="gi-empty-title">Explora tu arquitectura</div>
+              <p class="gi-empty-desc">Haz clic en cualquier archivo o función del grafo para ver sus conexiones, o escribe un concepto como <code>login</code> y pulsa <strong>Trazar flujo</strong> para ver por dónde pasa.</p>
+            </div>
+          </aside>
         </div>
       </section>
 

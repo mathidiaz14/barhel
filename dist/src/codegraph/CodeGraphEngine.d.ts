@@ -15,6 +15,71 @@ export interface FileNode {
     exports: string[];
     symbols: CodeSymbol[];
 }
+export interface GraphFileSummary {
+    path: string;
+    dir: string;
+    ext: string;
+    size: number;
+    imports: string[];
+    resolvedImports: string[];
+    exports: string[];
+    symbolCount: number;
+    symbols: {
+        name: string;
+        kind: CodeSymbol['kind'];
+        line: number;
+        params?: string[];
+    }[];
+}
+export interface GraphSymbolSummary {
+    name: string;
+    kind: CodeSymbol['kind'];
+    file: string;
+    line: number;
+    params?: string[];
+    callers: string[];
+    callees: string[];
+}
+export interface GraphEdge {
+    source: string;
+    target: string;
+    kind: 'import' | 'call';
+}
+export interface GraphPayload {
+    workdir: string;
+    projectName: string;
+    updatedAt: string;
+    stats: {
+        files: number;
+        symbols: number;
+        fileEdges: number;
+        callEdges: number;
+    };
+    files: GraphFileSummary[];
+    symbols: GraphSymbolSummary[];
+    fileEdges: GraphEdge[];
+    callEdges: GraphEdge[];
+}
+export interface FlowTraceNode {
+    id: string;
+    name: string;
+    kind: CodeSymbol['kind'];
+    file: string;
+    line: number;
+    role: 'match' | 'upstream' | 'downstream';
+    depth: number;
+}
+export interface FlowTraceResult {
+    query: string;
+    entryPoints: string[];
+    involvedFiles: string[];
+    nodes: FlowTraceNode[];
+    edges: {
+        source: string;
+        target: string;
+    }[];
+    paths: string[][];
+}
 export interface CodeGraphData {
     version: number;
     workdir: string;
@@ -76,4 +141,16 @@ export declare class CodeGraphEngine {
      * Información completa de un símbolo para el agente
      */
     inspectSymbol(symbolName: string): string;
+    /**
+     * Resuelve un import relativo o namespace a un archivo indexado en el grafo
+     */
+    private resolveImportPath;
+    /**
+     * Devuelve el payload estructurado para el visualizador interactivo de CodeGraph
+     */
+    getGraphPayload(): GraphPayload;
+    /**
+     * Traza un flujo completo (upstream callers + downstream callees) a partir de una función o concepto (ej: "login")
+     */
+    traceFlow(query: string, maxDepth?: number): FlowTraceResult;
 }

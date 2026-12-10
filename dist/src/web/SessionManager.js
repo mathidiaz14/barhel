@@ -950,10 +950,32 @@ export class SessionManager {
         const { CodeGraphEngine } = await import('../codegraph/CodeGraphEngine.js');
         const engine = new CodeGraphEngine(orch.getWorkdir());
         const query = (arg || '').trim();
-        const forceRescan = ['sync', 'rescan', 'refresh', 'reindex', 'build', '-f', '--force'].includes(query.toLowerCase());
+        const lower = query.toLowerCase();
+        const forceRescan = ['sync', 'rescan', 'refresh', 'reindex', 'build', '-f', '--force'].includes(lower);
         if (forceRescan) {
             await engine.scan();
             return { ok: true, output: `✔ [CODEGRAPH RE-SINCRONIZADO] Grafo de arquitectura AST re-indexado en disco.\n\n${engine.getHierarchy()}` };
+        }
+        if (['visual', 'ui', 'view', 'map', 'open'].includes(lower)) {
+            await engine.ensureLoaded();
+            return { ok: true, output: '✔ Abriendo el visualizador interactivo de CodeGraph…' };
+        }
+        if (lower.startsWith('flow ') || lower.startsWith('trace ') || lower.startsWith('flujo ')) {
+            await engine.ensureLoaded();
+            const target = query.replace(/^(flow|trace|flujo)\s+/i, '').trim();
+            const trace = engine.traceFlow(target, 4);
+            if (trace.nodes.length === 0) {
+                return { ok: true, output: `No se encontraron nodos relacionados con "${target}" en CodeGraph. Prueba ejecutar /graph sync primero.` };
+            }
+            const lines = [
+                `# Flujo trazado para "${target}"`,
+                `• Puntos de entrada (${trace.entryPoints.length}): ${trace.entryPoints.join(', ')}`,
+                `• Archivos involucrados (${trace.involvedFiles.length}): ${trace.involvedFiles.join(', ')}`,
+                '',
+                '## Rutas de ejecución:',
+                ...trace.paths.slice(0, 12).map((p, i) => `${i + 1}. ${p.join(' → ')}`),
+            ];
+            return { ok: true, output: lines.join('\n') };
         }
         await engine.ensureLoaded();
         if (query) {
